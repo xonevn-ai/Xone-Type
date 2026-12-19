@@ -1,21 +1,24 @@
 //! Backend Tauri v2 cho cửa sổ Cài đặt XONE Type.
 //! Đọc/ghi trực tiếp `config.toml` qua `xone-config` và đồng bộ qua `xone-ipc`.
 
-#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
-compile_error!("Bản release phải build với --features custom-protocol, nếu không cửa sổ sẽ trống.");
-
 use std::io::BufReader;
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
-use xone_config::{AppConfig, InputMethodConfig, LoadStatus, SnippetConfig, ToneStyleConfig};
+use xone_config::{
+    AppConfig, AppStateConfig, InputMethodConfig, LoadStatus, SnippetConfig, ToggleShortcut,
+    ToneStyleConfig, WordExceptionConfig, WordWinnerConfig,
+};
 use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
 
-static SNIPPET_SEQ: AtomicU64 = AtomicU64::new(1);
+static ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
+const THIRD_PARTY_NOTICES: &str = include_str!("../../../../THIRD_PARTY_NOTICES.md");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EngineConfigDto {
@@ -27,6 +30,9 @@ pub struct EngineConfigDto {
     pub auto_restore_english: bool,
     pub enable_macros: bool,
     pub autostart: bool,
+    pub toggle_shortcut: ToggleShortcut,
+    pub esc_restore: bool,
+    pub remember_app_state: bool,
 }
 
 impl From<&AppConfig> for EngineConfigDto {
@@ -40,6 +46,9 @@ impl From<&AppConfig> for EngineConfigDto {
             auto_restore_english: cfg.auto_restore_english,
             enable_macros: cfg.enable_macros,
             autostart: cfg.autostart,
+            toggle_shortcut: cfg.toggle_shortcut,
+            esc_restore: cfg.esc_restore,
+            remember_app_state: cfg.remember_app_state,
         }
     }
 }
@@ -54,6 +63,9 @@ pub struct ConfigPatchDto {
     pub auto_restore_english: Option<bool>,
     pub enable_macros: Option<bool>,
     pub autostart: Option<bool>,
+    pub toggle_shortcut: Option<ToggleShortcut>,
+    pub esc_restore: Option<bool>,
+    pub remember_app_state: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,6 +99,57 @@ impl From<SnippetDto> for SnippetConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WordExceptionDto {
+    pub id: String,
+    pub word: String,
+    pub winner: WordWinnerConfig,
+    pub enabled: bool,
+}
+
+impl From<&WordExceptionConfig> for WordExceptionDto {
+    fn from(w: &WordExceptionConfig) -> Self {
+        Self {
+            id: w.id.clone(),
+            word: w.word.clone(),
+            winner: w.winner,
+            enabled: w.enabled,
+        }
+    }
+}
+
+impl From<WordExceptionDto> for WordExceptionConfig {
+    fn from(w: WordExceptionDto) -> Self {
+        Self {
+            id: w.id,
+            word: w.word,
+            winner: w.winner,
+            enabled: w.enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppStateDto {
+    pub app_id: String,
+    pub app_name: String,
+    pub icon_data_url: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeStatusDto {
+    pub agent_running: bool,
+    pub enabled: bool,
+    pub accessibility_trusted: bool,
+    pub secure_input: bool,
+    pub external_ime: bool,
+    pub disabled_by_timeout: bool,
+    pub config_warning: Option<String>,
+    pub config_path: String,
+    pub autostart_pending_approval: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshotDto {
     pub os: String,
@@ -94,7 +157,11 @@ pub struct SettingsSnapshotDto {
     pub version: String,
     pub config: EngineConfigDto,
     pub snippets: Vec<SnippetDto>,
+    pub exceptions: Vec<WordExceptionDto>,
+    pub apps: Vec<AppStateDto>,
+    pub status: RuntimeStatusDto,
     pub agent_warning: Option<String>,
+    pub third_party_notices: String,
 }
 
 fn current_os_info() -> (&'static str, &'static str) {
@@ -112,13 +179,13 @@ fn current_os_info() -> (&'static str, &'static str) {
     }
 }
 
-fn next_snippet_id() -> String {
+fn next_item_id(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let seq = SNIPPET_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("s-{nanos}-{seq}")
+    let seq = ITEM_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos}-{seq}")
 }
 
 fn build_snapshot_with_paths(
@@ -132,20 +199,31 @@ fn build_snapshot_with_paths(
     };
 
     #[cfg(unix)]
-    let ipc_warning = match xone_ipc::unix::get_status(sock_path) {
-        Ok(st) => st.config_warning,
-        Err(_) => Some(
-            "XONE Type (tiến trình nền) chưa chạy. Hãy mở XONE Type trên thanh menu trước khi thay đổi cài đặt."
-                .to_string(),
+    let (agent_running, ipc_status, ipc_warning) = match xone_ipc::unix::get_status(sock_path) {
+        Ok(st) => {
+            let warn = st.config_warning.clone();
+            (true, Some(st), warn)
+        }
+        Err(_) => (
+            false,
+            None,
+            Some(
+                "XONE Type (tiến trình nền) chưa chạy. Hãy mở XONE Type trên thanh menu trước khi thay đổi cài đặt."
+                    .to_string(),
+            ),
         ),
     };
     #[cfg(not(unix))]
-    let ipc_warning: Option<String> = {
+    let (agent_running, ipc_status, ipc_warning): (
+        bool,
+        Option<xone_ipc::AgentStatus>,
+        Option<String>,
+    ) = {
         let _ = sock_path;
-        None
+        (false, None, None)
     };
 
-    let agent_warning = match (cfg_warning, ipc_warning) {
+    let agent_warning = match (cfg_warning.clone(), ipc_warning) {
         (Some(c), Some(i)) if c != i => Some(format!("{c} {i}")),
         (Some(c), _) => Some(c),
         (None, Some(i)) => Some(i),
@@ -154,13 +232,60 @@ fn build_snapshot_with_paths(
 
     let cfg = status.config();
     let (os, os_label) = current_os_info();
+    let apps = cfg
+        .app_states
+        .iter()
+        .map(|entry| {
+            let (app_name, icon_data_url) = xone_os_macos::resolve_app_info(&entry.app_id);
+            AppStateDto {
+                app_id: entry.app_id.clone(),
+                app_name,
+                icon_data_url,
+                enabled: entry.enabled,
+            }
+        })
+        .collect();
+
+    let runtime_status = match ipc_status {
+        Some(st) => RuntimeStatusDto {
+            agent_running: true,
+            enabled: st.enabled,
+            accessibility_trusted: st.accessibility_trusted,
+            secure_input: st.secure_input,
+            external_ime: st.external_ime,
+            disabled_by_timeout: st.disabled_by_timeout,
+            config_warning: st.config_warning.or(cfg_warning),
+            config_path: cfg_path.display().to_string(),
+            autostart_pending_approval: st.autostart_pending_approval,
+        },
+        None => RuntimeStatusDto {
+            agent_running,
+            enabled: cfg.enabled,
+            accessibility_trusted: false,
+            secure_input: false,
+            external_ime: false,
+            disabled_by_timeout: false,
+            config_warning: cfg_warning,
+            config_path: cfg_path.display().to_string(),
+            autostart_pending_approval: false,
+        },
+    };
+
     Ok(SettingsSnapshotDto {
         os: os.to_string(),
         os_label: os_label.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         config: EngineConfigDto::from(cfg),
         snippets: cfg.snippets.iter().map(SnippetDto::from).collect(),
+        exceptions: cfg
+            .word_exceptions
+            .iter()
+            .map(WordExceptionDto::from)
+            .collect(),
+        apps,
+        status: runtime_status,
         agent_warning,
+        third_party_notices: THIRD_PARTY_NOTICES.to_string(),
     })
 }
 
@@ -229,6 +354,15 @@ fn apply_config_patch(cfg: &mut AppConfig, patch: ConfigPatchDto) -> EngineConfi
     if let Some(v) = patch.autostart {
         cfg.autostart = v;
     }
+    if let Some(v) = patch.toggle_shortcut {
+        cfg.toggle_shortcut = v;
+    }
+    if let Some(v) = patch.esc_restore {
+        cfg.esc_restore = v;
+    }
+    if let Some(v) = patch.remember_app_state {
+        cfg.remember_app_state = v;
+    }
     EngineConfigDto::from(&*cfg)
 }
 
@@ -250,7 +384,7 @@ fn add_snippet_to_cfg(
         return Err(format!("Từ tắt \"{clean_trigger}\" đã tồn tại."));
     }
     let item = SnippetConfig {
-        id: next_snippet_id(),
+        id: next_item_id("s"),
         trigger: clean_trigger,
         expansion: clean_expansion,
         enabled: true,
@@ -328,6 +462,171 @@ fn restore_snippet_in_cfg(
     Ok(item)
 }
 
+fn validate_exception_word(word: &str) -> Result<String, String> {
+    let clean = word.trim().to_string();
+    if clean.is_empty() {
+        return Err("Vui lòng nhập từ ngoại lệ.".to_string());
+    }
+    if clean.chars().any(char::is_whitespace) {
+        return Err("Từ ngoại lệ chỉ gồm một từ, không chứa khoảng trắng.".to_string());
+    }
+    Ok(clean)
+}
+
+fn add_exception_to_cfg(
+    cfg: &mut AppConfig,
+    word: String,
+    winner: WordWinnerConfig,
+) -> Result<WordExceptionDto, String> {
+    let clean = validate_exception_word(&word)?;
+    let duplicate = cfg
+        .word_exceptions
+        .iter()
+        .any(|w| w.word.eq_ignore_ascii_case(&clean));
+    if duplicate {
+        return Err(format!("Từ \"{clean}\" đã có trong danh sách ngoại lệ."));
+    }
+    let item = WordExceptionConfig {
+        id: next_item_id("ex"),
+        word: clean,
+        winner,
+        enabled: true,
+    };
+    let dto = WordExceptionDto::from(&item);
+    cfg.word_exceptions.insert(0, item);
+    Ok(dto)
+}
+
+fn update_exception_in_cfg(
+    cfg: &mut AppConfig,
+    id: String,
+    word: String,
+    winner: WordWinnerConfig,
+) -> Result<WordExceptionDto, String> {
+    let clean = validate_exception_word(&word)?;
+    let duplicate = cfg
+        .word_exceptions
+        .iter()
+        .any(|w| w.id != id && w.word.eq_ignore_ascii_case(&clean));
+    if duplicate {
+        return Err(format!("Từ \"{clean}\" đã có trong danh sách ngoại lệ."));
+    }
+    let target = cfg
+        .word_exceptions
+        .iter_mut()
+        .find(|w| w.id == id)
+        .ok_or_else(|| "Không tìm thấy từ ngoại lệ cần sửa.".to_string())?;
+    target.word = clean;
+    target.winner = winner;
+    Ok(WordExceptionDto::from(&*target))
+}
+
+fn toggle_exception_in_cfg(
+    cfg: &mut AppConfig,
+    id: String,
+    enabled: bool,
+) -> Result<WordExceptionDto, String> {
+    let target = cfg
+        .word_exceptions
+        .iter_mut()
+        .find(|w| w.id == id)
+        .ok_or_else(|| "Không tìm thấy từ ngoại lệ.".to_string())?;
+    target.enabled = enabled;
+    Ok(WordExceptionDto::from(&*target))
+}
+
+fn remove_exception_from_cfg(cfg: &mut AppConfig, id: &str) -> Result<(), String> {
+    let before = cfg.word_exceptions.len();
+    cfg.word_exceptions.retain(|w| w.id != id);
+    if cfg.word_exceptions.len() == before {
+        return Err("Không tìm thấy từ ngoại lệ để xoá.".to_string());
+    }
+    Ok(())
+}
+
+fn restore_exception_in_cfg(
+    cfg: &mut AppConfig,
+    item: WordExceptionDto,
+    index: Option<usize>,
+) -> Result<WordExceptionDto, String> {
+    let duplicate = cfg
+        .word_exceptions
+        .iter()
+        .any(|w| w.id == item.id || w.word.eq_ignore_ascii_case(&item.word));
+    if duplicate {
+        return Err(format!(
+            "Từ \"{}\" đã có trong danh sách ngoại lệ.",
+            item.word
+        ));
+    }
+    let insert_at = index.map_or(0, |i| i.min(cfg.word_exceptions.len()));
+    cfg.word_exceptions.insert(insert_at, item.clone().into());
+    Ok(item)
+}
+
+fn set_app_state_in_cfg(
+    cfg: &mut AppConfig,
+    app_id: String,
+    enabled: bool,
+) -> Result<AppStateDto, String> {
+    let clean = app_id.trim().to_string();
+    if clean.is_empty() {
+        return Err("Mã ứng dụng không hợp lệ.".to_string());
+    }
+    if let Some(existing) = cfg.app_states.iter_mut().find(|a| a.app_id == clean) {
+        existing.enabled = enabled;
+    } else {
+        cfg.app_states.insert(
+            0,
+            AppStateConfig {
+                app_id: clean.clone(),
+                enabled,
+            },
+        );
+    }
+    let (app_name, icon_data_url) = xone_os_macos::resolve_app_info(&clean);
+    Ok(AppStateDto {
+        app_id: clean,
+        app_name,
+        icon_data_url,
+        enabled,
+    })
+}
+
+fn remove_app_state_from_cfg(cfg: &mut AppConfig, app_id: &str) -> Result<(), String> {
+    let before = cfg.app_states.len();
+    cfg.app_states.retain(|a| a.app_id != app_id);
+    if cfg.app_states.len() == before {
+        return Err("Không tìm thấy ứng dụng cần xoá.".to_string());
+    }
+    Ok(())
+}
+
+fn restore_app_state_in_cfg(
+    cfg: &mut AppConfig,
+    item: AppStateDto,
+    index: Option<usize>,
+) -> Result<AppStateDto, String> {
+    if cfg.app_states.iter().any(|a| a.app_id == item.app_id) {
+        return Err("Ứng dụng này đã có trong danh sách.".to_string());
+    }
+    let insert_at = index.map_or(0, |i| i.min(cfg.app_states.len()));
+    cfg.app_states.insert(
+        insert_at,
+        AppStateConfig {
+            app_id: item.app_id.clone(),
+            enabled: item.enabled,
+        },
+    );
+    Ok(item)
+}
+
+fn emit_snapshot(app: &AppHandle, cfg_path: &Path, sock_path: &Path) {
+    if let Ok(snap) = build_snapshot_with_paths(cfg_path, sock_path) {
+        let _ = app.emit("settings-updated", snap);
+    }
+}
+
 #[tauri::command]
 fn get_snapshot() -> Result<SettingsSnapshotDto, String> {
     let (cfg_path, sock_path) = default_paths()?;
@@ -340,9 +639,7 @@ fn update_config(app: AppHandle, patch: ConfigPatchDto) -> Result<EngineConfigDt
     let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
         Ok(apply_config_patch(cfg, patch))
     });
-    if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-        let _ = app.emit("settings-updated", snap);
-    }
+    emit_snapshot(&app, &cfg_path, &sock_path);
     res
 }
 
@@ -352,9 +649,7 @@ fn add_snippet(app: AppHandle, trigger: String, expansion: String) -> Result<Sni
     let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
         add_snippet_to_cfg(cfg, trigger, expansion)
     });
-    if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-        let _ = app.emit("settings-updated", snap);
-    }
+    emit_snapshot(&app, &cfg_path, &sock_path);
     res
 }
 
@@ -369,9 +664,7 @@ fn update_snippet(
     let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
         update_snippet_in_cfg(cfg, id, trigger, expansion)
     });
-    if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-        let _ = app.emit("settings-updated", snap);
-    }
+    emit_snapshot(&app, &cfg_path, &sock_path);
     res
 }
 
@@ -381,9 +674,7 @@ fn toggle_snippet(app: AppHandle, id: String, enabled: bool) -> Result<SnippetDt
     let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
         toggle_snippet_in_cfg(cfg, id, enabled)
     });
-    if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-        let _ = app.emit("settings-updated", snap);
-    }
+    emit_snapshot(&app, &cfg_path, &sock_path);
     res
 }
 
@@ -393,9 +684,7 @@ fn remove_snippet(app: AppHandle, id: String) -> Result<(), String> {
     let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
         remove_snippet_from_cfg(cfg, &id)
     });
-    if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-        let _ = app.emit("settings-updated", snap);
-    }
+    emit_snapshot(&app, &cfg_path, &sock_path);
     res
 }
 
@@ -409,10 +698,210 @@ fn restore_snippet(
     let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
         restore_snippet_in_cfg(cfg, item, index)
     });
-    if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-        let _ = app.emit("settings-updated", snap);
-    }
+    emit_snapshot(&app, &cfg_path, &sock_path);
     res
+}
+
+#[tauri::command]
+fn add_exception(
+    app: AppHandle,
+    word: String,
+    winner: Option<WordWinnerConfig>,
+) -> Result<WordExceptionDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        add_exception_to_cfg(cfg, word, winner.unwrap_or_default())
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn update_exception(
+    app: AppHandle,
+    id: String,
+    word: String,
+    winner: WordWinnerConfig,
+) -> Result<WordExceptionDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        update_exception_in_cfg(cfg, id, word, winner)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn toggle_exception(app: AppHandle, id: String, enabled: bool) -> Result<WordExceptionDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        toggle_exception_in_cfg(cfg, id, enabled)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn remove_exception(app: AppHandle, id: String) -> Result<(), String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        remove_exception_from_cfg(cfg, &id)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn restore_exception(
+    app: AppHandle,
+    item: WordExceptionDto,
+    index: Option<usize>,
+) -> Result<WordExceptionDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        restore_exception_in_cfg(cfg, item, index)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn set_app_state(app: AppHandle, app_id: String, enabled: bool) -> Result<AppStateDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        set_app_state_in_cfg(cfg, app_id, enabled)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn remove_app_state(app: AppHandle, app_id: String) -> Result<(), String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        remove_app_state_from_cfg(cfg, &app_id)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn restore_app_state(
+    app: AppHandle,
+    item: AppStateDto,
+    index: Option<usize>,
+) -> Result<AppStateDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        restore_app_state_in_cfg(cfg, item, index)
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn clear_app_states(app: AppHandle) -> Result<(), String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    let res = ensure_agent_online_and_reload(&cfg_path, &sock_path, |cfg| {
+        cfg.app_states.clear();
+        Ok(())
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    res
+}
+
+#[tauri::command]
+fn set_agent_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    #[cfg(unix)]
+    xone_ipc::unix::set_enabled(&sock_path, enabled).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    let _ = enabled;
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    Ok(())
+}
+
+#[tauri::command]
+fn reload_from_agent(app: AppHandle) -> Result<SettingsSnapshotDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    #[cfg(unix)]
+    {
+        let _ = xone_ipc::unix::reload_config(&sock_path);
+    }
+    let snap = build_snapshot_with_paths(&cfg_path, &sock_path)?;
+    let _ = app.emit("settings-updated", snap.clone());
+    Ok(snap)
+}
+
+fn fixed_external_url(key: &str) -> Option<&'static str> {
+    match key {
+        "website" => Some("https://xone.vn"),
+        "github" => Some("https://github.com/xonevn-ai/Xone-Type"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+fn open_external_link(key: String) -> Result<(), String> {
+    let url = fixed_external_url(&key).ok_or_else(|| "Liên kết không hợp lệ".to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("Không mở được trình duyệt: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        Err("Chưa hỗ trợ mở liên kết trên hệ điều hành này".to_string())
+    }
+}
+
+#[tauri::command]
+fn open_system_pane(pane: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        match pane.as_str() {
+            "accessibility" => {
+                Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                    .spawn()
+                    .map_err(|e| format!("Không mở được Cài đặt Accessibility: {e}"))?;
+            }
+            "keyboard" => {
+                Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+                    .spawn()
+                    .map_err(|e| format!("Không mở được Cài đặt Bàn phím: {e}"))?;
+            }
+            "login_items" => {
+                Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+                    .spawn()
+                    .map_err(|e| format!("Không mở được Đăng nhập: {e}"))?;
+            }
+            "config_dir" => {
+                let (cfg_path, _) = default_paths()?;
+                let dir = cfg_path
+                    .parent()
+                    .ok_or_else(|| "Không xác định được thư mục cấu hình".to_string())?;
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                Command::new("open")
+                    .arg(dir)
+                    .spawn()
+                    .map_err(|e| format!("Không mở được thư mục cấu hình: {e}"))?;
+            }
+            _ => return Err("Trang cài đặt hệ thống không hợp lệ".to_string()),
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pane;
+        Err("Chưa hỗ trợ trên hệ điều hành này".to_string())
+    }
 }
 
 #[cfg(unix)]
@@ -444,33 +933,25 @@ fn start_ipc_subscriber(app: AppHandle) {
                         let mut reader = BufReader::new(stream);
                         if !last_online {
                             last_online = true;
-                            if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-                                let _ = app.emit("settings-updated", snap);
-                            }
+                            emit_snapshot(&app, &cfg_path, &sock_path);
                         }
 
                         while let Ok(line) = xone_ipc::read_bounded_line(&mut reader) {
                             if let Ok(IpcMessage::StatusChanged { .. }) =
                                 serde_json::from_str(&line)
                             {
-                                if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-                                    let _ = app.emit("settings-updated", snap);
-                                }
+                                emit_snapshot(&app, &cfg_path, &sock_path);
                             }
                         }
                         if last_online {
                             last_online = false;
-                            if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-                                let _ = app.emit("settings-updated", snap);
-                            }
+                            emit_snapshot(&app, &cfg_path, &sock_path);
                         }
                     }
                     Err(_) => {
                         if last_online {
                             last_online = false;
-                            if let Ok(snap) = build_snapshot_with_paths(&cfg_path, &sock_path) {
-                                let _ = app.emit("settings-updated", snap);
-                            }
+                            emit_snapshot(&app, &cfg_path, &sock_path);
                         }
                     }
                 }
@@ -479,8 +960,35 @@ fn start_ipc_subscriber(app: AppHandle) {
         });
 }
 
+fn build_vietnamese_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let app_submenu = SubmenuBuilder::new(app, "Cài đặt XONE Type")
+        .item(&PredefinedMenuItem::close_window(app, Some("Đóng cửa sổ"))?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(
+            app,
+            Some("Thoát Cài đặt XONE Type"),
+        )?)
+        .build()?;
+
+    let edit_submenu = SubmenuBuilder::new(app, "Sửa")
+        .item(&PredefinedMenuItem::undo(app, Some("Hoàn tác"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("Làm lại"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("Cắt"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("Sao chép"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("Dán"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("Chọn tất cả"))?)
+        .build()?;
+
+    MenuBuilder::new(app)
+        .item(&app_submenu)
+        .item(&edit_submenu)
+        .build()
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
+        .menu(build_vietnamese_menu)
         .setup(|app| {
             #[cfg(unix)]
             start_ipc_subscriber(app.handle().clone());
@@ -494,6 +1002,19 @@ pub fn run() {
             toggle_snippet,
             remove_snippet,
             restore_snippet,
+            add_exception,
+            update_exception,
+            toggle_exception,
+            remove_exception,
+            restore_exception,
+            set_app_state,
+            remove_app_state,
+            restore_app_state,
+            clear_app_states,
+            set_agent_enabled,
+            reload_from_agent,
+            open_external_link,
+            open_system_pane,
         ])
         .build(tauri::generate_context!())
         .expect("khởi tạo cửa sổ Cài đặt XONE Type");
@@ -547,9 +1068,8 @@ mod tests {
         let a = add_snippet_to_cfg(&mut cfg, "a".into(), "Alpha".into()).unwrap();
         let b = add_snippet_to_cfg(&mut cfg, "b".into(), "Beta".into()).unwrap();
         let _c = add_snippet_to_cfg(&mut cfg, "c".into(), "Gamma".into()).unwrap();
-        // Thứ tự hiện tại: [c, b, a], xoá b tại index 1
         remove_snippet_from_cfg(&mut cfg, &b.id).unwrap();
-        restore_snippet_in_cfg(&mut cfg, b.clone(), Some(1)).unwrap();
+        restore_snippet_in_cfg(&mut cfg, b, Some(1)).unwrap();
         assert_eq!(
             cfg.snippets
                 .iter()
@@ -558,5 +1078,37 @@ mod tests {
             vec!["c", "b", "a"]
         );
         assert!(restore_snippet_in_cfg(&mut cfg, a, Some(0)).is_err());
+    }
+
+    #[test]
+    fn word_exceptions_validate_whitespace_and_restore_order() {
+        let mut cfg = AppConfig::default();
+        assert!(
+            add_exception_to_cfg(&mut cfg, "two words".into(), WordWinnerConfig::English).is_err()
+        );
+        let first =
+            add_exception_to_cfg(&mut cfg, "khas".into(), WordWinnerConfig::English).unwrap();
+        let second =
+            add_exception_to_cfg(&mut cfg, "hoac".into(), WordWinnerConfig::English).unwrap();
+        assert!(add_exception_to_cfg(&mut cfg, "KHAS".into(), WordWinnerConfig::English).is_err());
+        remove_exception_from_cfg(&mut cfg, &first.id).unwrap();
+        restore_exception_in_cfg(&mut cfg, first, Some(1)).unwrap();
+        assert_eq!(
+            cfg.word_exceptions
+                .iter()
+                .map(|w| w.word.as_str())
+                .collect::<Vec<_>>(),
+            vec![second.word.as_str(), "khas"]
+        );
+    }
+
+    #[test]
+    fn external_link_allows_only_fixed_urls() {
+        assert_eq!(fixed_external_url("website"), Some("https://xone.vn"));
+        assert_eq!(
+            fixed_external_url("github"),
+            Some("https://github.com/xonevn-ai/Xone-Type")
+        );
+        assert_eq!(fixed_external_url("https://evil.example"), None);
     }
 }

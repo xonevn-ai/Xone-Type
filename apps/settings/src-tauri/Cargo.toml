@@ -21,6 +21,7 @@ serde_json = "1.0"
 tauri = { version = "2", features = [] }
 xone-config = { path = "../../../crates/xone-config" }
 xone-ipc = { path = "../../../crates/xone-ipc" }
+xone-os-macos = { path = "../../../crates/xone-os-macos" }
 
 [dev-dependencies]
 tempfile = "3"

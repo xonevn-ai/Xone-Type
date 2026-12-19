@@ -4003,6 +4003,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "xone-os-macos"
+version = "0.1.0"
+dependencies = [
+ "xone-ime-core",
+ "xone-session",
+ "zeroize",
+]
+
+[[package]]
+name = "xone-session"
+version = "0.1.0"
+dependencies = [
+ "xone-ime-core",
+ "zeroize",
+]
+
+[[package]]
 name = "xone-settings"
 version = "0.1.0"
 dependencies = [
@@ -4013,6 +4030,7 @@ dependencies = [
  "tempfile",
  "xone-config",
  "xone-ipc",
+ "xone-os-macos",
 ]
 
 [[package]]
