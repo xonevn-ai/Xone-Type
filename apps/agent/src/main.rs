@@ -1416,9 +1416,9 @@ fn picker_spawn_allowed(last: Option<std::time::Instant>, now: std::time::Instan
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn picker_menu_label(shortcut: xone_config::PickerShortcut) -> &'static str {
     match shortcut {
-        xone_config::PickerShortcut::CtrlAltE => "Bảng emoji & ký hiệu… (⌃⌥E)",
-        xone_config::PickerShortcut::CtrlShiftE => "Bảng emoji & ký hiệu… (⌃⇧E)",
-        xone_config::PickerShortcut::Disabled => "Bảng emoji & ký hiệu…",
+        xone_config::PickerShortcut::CtrlAltE => "Bảng emoji và ký hiệu… (⌃⌥E)",
+        xone_config::PickerShortcut::CtrlShiftE => "Bảng emoji và ký hiệu… (⌃⇧E)",
+        xone_config::PickerShortcut::Disabled => "Bảng emoji và ký hiệu…",
     }
 }
 
@@ -1587,15 +1587,15 @@ mod tests {
         );
         assert_eq!(
             picker_menu_label(xone_config::PickerShortcut::CtrlAltE),
-            "Bảng emoji & ký hiệu… (⌃⌥E)"
+            "Bảng emoji và ký hiệu… (⌃⌥E)"
         );
         assert_eq!(
             picker_menu_label(xone_config::PickerShortcut::CtrlShiftE),
-            "Bảng emoji & ký hiệu… (⌃⇧E)"
+            "Bảng emoji và ký hiệu… (⌃⇧E)"
         );
         assert_eq!(
             picker_menu_label(xone_config::PickerShortcut::Disabled),
-            "Bảng emoji & ký hiệu…"
+            "Bảng emoji và ký hiệu…"
         );
     }
 
