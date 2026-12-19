@@ -8,6 +8,10 @@ description = "Cửa sổ Cài đặt XONE Type (Tauri v2)"
 
 [workspace]
 
+[features]
+# Nhúng giao diện vào app. Thiếu cờ này, Tauri nạp giao diện từ devUrl (localhost:5173).
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

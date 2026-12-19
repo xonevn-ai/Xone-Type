@@ -30,7 +30,7 @@ echo "Building settings frontend (production)..."
 npm --prefix "$ROOT/apps/settings" run build
 
 echo "Building xone-settings (release)..."
-cargo build --release --manifest-path "$ROOT/apps/settings/src-tauri/Cargo.toml"
+cargo build --release --features custom-protocol --manifest-path "$ROOT/apps/settings/src-tauri/Cargo.toml"
 
 echo "Building xone-agent (release)..."
 cargo build --release --manifest-path "$ROOT/Cargo.toml" -p xone-agent

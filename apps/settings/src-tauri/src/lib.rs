@@ -1,6 +1,9 @@
 //! Backend Tauri v2 cho cửa sổ Cài đặt XONE Type.
 //! Đọc/ghi trực tiếp `config.toml` qua `xone-config` và đồng bộ qua `xone-ipc`.
 
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!("Bản release phải build với --features custom-protocol, nếu không cửa sổ sẽ trống.");
+
 use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
