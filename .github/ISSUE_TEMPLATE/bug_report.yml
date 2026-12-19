@@ -1,0 +1,34 @@
+name: Báo lỗi / Bug Report
+description: Báo cáo lỗi gõ tiếng Việt, lỗi giao diện hoặc xung đột ứng dụng trên Windows/macOS/Linux
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Hệ điều hành (Operating System)
+      options:
+        - Windows 11 / 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Ubuntu / Linux (X11)
+        - Ubuntu / Linux (Wayland)
+    validations:
+      required: true
+  - type: dropdown
+    id: method
+    attributes:
+      label: Kiểu gõ (Input Method)
+      options:
+        - Telex
+        - VNI
+        - VIQR
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Mô tả lỗi & chuỗi phím tái hiện
+      placeholder: "Ví dụ: Gõ 'duowngf' ra kết quả sai ở ứng dụng X..."
+    validations:
+      required: true
