@@ -15,6 +15,10 @@
 //!
 //! © 2026 XONE Media (https://xone.vn) — MIT License.
 
+pub mod chars;
+pub mod config;
+pub mod syllable;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
