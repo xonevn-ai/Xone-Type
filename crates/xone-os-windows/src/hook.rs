@@ -54,6 +54,7 @@ const LIVENESS_SLACK_MS: u32 = 500;
 const PROBE_TIMEOUT_MS: u64 = 1_000;
 const WM_XONE_STOP: u32 = WM_APP + 1;
 const WM_XONE_REINSTALL: u32 = WM_APP + 2;
+const WM_XONE_FAULT_UNHOOK: u32 = WM_APP + 3;
 
 /// Tiến trình trình duyệt: ô địa chỉ có gợi ý nội tuyến nên dùng `PlaceholderThenBackspace`.
 const PLACEHOLDER_APPS: &[&str] = &[
@@ -864,6 +865,12 @@ impl WindowsHook {
         self.shared.fault_sleep_ms.store(ms, Ordering::Release);
     }
 
+    /// CHỈ ĐỂ THỬ: gỡ hook bàn phím mà không báo cho bộ dò, như khi Windows lặng lẽ gỡ hook.
+    pub fn fault_silent_unhook(&self) {
+        // SAFETY: gửi thông điệp tới luồng hook còn sống.
+        unsafe { PostThreadMessageW(self.thread_id, WM_XONE_FAULT_UNHOOK, 0, 0) };
+    }
+
     /// CHỈ ĐỂ THỬ: lô kế tiếp chỉ gửi `n` nét đầu (giả lập `SendInput` nhận thiếu).
     pub fn fault_short_send_next(&self, n: u32) {
         self.shared.fault_short_send.store(n, Ordering::Release);
@@ -911,6 +918,13 @@ fn hook_thread(shared: Arc<Shared>, tx: mpsc::Sender<Result<u32, &'static str>>)
             match msg.message {
                 WM_TIMER => liveness.tick(&shared),
                 WM_XONE_REINSTALL => reinstall(&shared),
+                WM_XONE_FAULT_UNHOOK => {
+                    // Giả lập Windows lặng lẽ gỡ hook: gỡ thật nhưng giữ tay cầm cũ, không báo.
+                    let kb = shared.kb_hook.load(Ordering::Acquire);
+                    if !kb.is_null() {
+                        UnhookWindowsHookEx(kb as HHOOK);
+                    }
+                }
                 WM_XONE_STOP => break,
                 _ => {}
             }

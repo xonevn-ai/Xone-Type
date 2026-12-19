@@ -6,7 +6,7 @@
 //!         (--text "<chuỗi Telex>" | --corpus <số từ>) [--runs R] [--readback select|excel]
 //!         [--prefocus ctrl-l]   (ô địa chỉ trình duyệt)
 //!         [--strategy placeholder|backspace]  (mặc định: tự chọn theo ứng dụng)
-//! cargo run --release -p xone-os-windows --example w1 -- slow  --focus <tiêu đề> --ms N
+//! cargo run --release -p xone-os-windows --example w1 -- slow  --focus <tiêu đề> (--ms N | --unhook)
 //! cargo run --release -p xone-os-windows --example w1 -- stress --focus <tiêu đề>   (A3)
 //! cargo run --release -p xone-os-windows --example w1 -- mousegen --secs 20          (A4)
 //! cargo run --release -p xone-os-windows --example w1 -- lock  --focus <tiêu đề> [--manual]
@@ -887,8 +887,14 @@ mod win {
         let app_id = process_name_of(hwnd);
         clear_field("select");
         sleep(Duration::from_millis(2500));
-        println!("[w1] callback phím kế tiếp sẽ ngủ {ms} ms");
-        hook.fault_sleep_next_key(ms);
+        if args.iter().any(|x| x == "--unhook") {
+            println!("[w1] giả lập Windows lặng lẽ gỡ hook bàn phím");
+            hook.fault_silent_unhook();
+            sleep(Duration::from_millis(300));
+        } else {
+            println!("[w1] callback phím kế tiếp sẽ ngủ {ms} ms");
+            hook.fault_sleep_next_key(ms);
+        }
         let t0 = Instant::now();
         type_text("a", 60, hwnd).expect("mất tiêu điểm");
         println!("[w1] phím chậm xong sau {} ms", t0.elapsed().as_millis());
@@ -903,9 +909,10 @@ mod win {
             sleep(Duration::from_millis(100));
         }
         println!(
-            "[w1] gắn lại sau {} ms (số lần gắn lại={})",
+            "[w1] gắn lại sau {} ms (số lần gắn lại={}, dò gửi/thấy={:?})",
             wait0.elapsed().as_millis(),
-            reinstalls.load(Ordering::Acquire)
+            reinstalls.load(Ordering::Acquire),
+            hook.probe_counts()
         );
         clear_field("select");
         type_text(SENTENCE, 120, hwnd).expect("mất tiêu điểm");
