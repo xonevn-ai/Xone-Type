@@ -1,10 +1,8 @@
 XONE Type — Bộ Gõ Tiếng Việt Đa Nền Tảng Thế Hệ Mới
 Copyright (c) 2026 XONE Media (https://xone.vn)
 
-Dự án mã nguồn mở này được phát triển và phát hành bởi XONE Media.
-Mọi sản phẩm phái sinh, bản phân phối lại hoặc tích hợp thương mại/phi thương mại
-khi sử dụng mã nguồn từ repository này cần giữ nguyên thông báo bản quyền (LICENSE)
-và ghi nhận nguồn gốc phát triển từ XONE Media (https://xone.vn).
+Dự án mã nguồn mở này được phát triển và phát hành bởi XONE Media theo giấy phép MIT (LICENSE).
+Khi sử dụng hoặc phân phối lại mã nguồn, bạn chỉ cần giữ nguyên thông báo bản quyền và giấy phép MIT.
+Nếu sản phẩm của bạn hữu ích với cộng đồng, chúng tôi rất trân trọng nếu bạn có thể ghi nguồn tham khảo:
 
-Attribution:
   "Powered by XONE Type — Open-Source Vietnamese IME by XONE Media (https://xone.vn)"

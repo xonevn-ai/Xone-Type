@@ -12,6 +12,7 @@ pub mod engine;
 pub mod lexicon;
 pub mod macros;
 pub mod syllable;
+pub mod text;
 
 pub use chars::{parse_char, Letter, Mark, Tone};
 pub use compose::{compose, Composed, Outcome};
@@ -20,6 +21,7 @@ pub use engine::{type_keys, Edit, Engine, Key};
 pub use lexicon::Winner;
 pub use macros::MacroTable;
 pub use syllable::{classify, render, tone_index, Verdict};
+pub use text::{strip_diacritics, to_lower, to_nfc, to_upper};
 
 #[cfg(test)]
 mod tests {
