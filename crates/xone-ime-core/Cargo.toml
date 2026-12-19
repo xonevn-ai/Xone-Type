@@ -8,6 +8,7 @@ description = "Lõi xử lý bộ gõ tiếng Việt đa nền tảng độ tr�
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"], optional = true }
+zeroize = "1.8"
 
 [features]
 default = []

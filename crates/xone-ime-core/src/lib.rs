@@ -18,6 +18,7 @@
 pub mod chars;
 pub mod compose;
 pub mod config;
+pub mod engine;
 pub mod syllable;
 
 #[cfg(feature = "serde")]

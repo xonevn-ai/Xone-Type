@@ -1,0 +1,129 @@
+use xone_ime_core::config::{EngineConfig, InputMethod, ToneStyle};
+use xone_ime_core::engine::{type_keys, Engine, Key};
+
+#[test]
+fn edit_is_minimal() {
+    let mut eng = Engine::new(EngineConfig::default());
+    for ch in ['t', 'i', 'e', 'n', 'g'] {
+        let ed = eng.press(Key::Char(ch));
+        assert!(!ed.consume, "ch={ch}");
+        assert_eq!(ed.delete, 0);
+        assert_eq!(ed.insert, "");
+    }
+    let ed = eng.press(Key::Char('s'));
+    assert!(ed.consume);
+    assert_eq!(ed.delete, 3);
+    assert_eq!(ed.insert, "éng");
+    assert_eq!(eng.displayed(), "tiéng");
+}
+
+#[test]
+fn type_sentence() {
+    let mut eng = Engine::new(EngineConfig::default());
+    assert_eq!(
+        type_keys(&mut eng, "tooi ddang gox tieengs vieetj"),
+        "tôi đang gõ tiếng việt"
+    );
+}
+
+#[test]
+fn backspace_keeps_tone() {
+    let mut eng = Engine::new(EngineConfig::default());
+    assert_eq!(type_keys(&mut eng, "tieengs\u{8}"), "tiến");
+    eng.reset();
+    assert_eq!(type_keys(&mut eng, "hoaf\u{8}"), "ho");
+    eng.reset();
+    assert_eq!(type_keys(&mut eng, "hoaf\u{8}e"), "hoè");
+}
+
+#[test]
+fn backspace_horn_pair() {
+    let mut eng = Engine::new(EngineConfig::default());
+    assert_eq!(type_keys(&mut eng, "nuow\u{8}"), "nu");
+    let mut eng2 = Engine::new(EngineConfig::default());
+    assert_eq!(type_keys(&mut eng2, "nuow\u{8}i"), "nui");
+}
+
+#[test]
+fn backspace_when_idle() {
+    let mut eng = Engine::new(EngineConfig::default());
+    let ed = eng.press(Key::Backspace);
+    assert!(!ed.consume);
+    assert_eq!(ed.delete, 0);
+    assert_eq!(ed.insert, "");
+    assert!(eng.is_idle());
+}
+
+#[test]
+fn restore() {
+    let mut eng = Engine::new(EngineConfig::default());
+    assert_eq!(type_keys(&mut eng, "vieetj\u{1b}"), "vieetj");
+
+    let mut eng2 = Engine::new(EngineConfig::default());
+    for ch in ['b', 'a', 'n'] {
+        eng2.press(Key::Char(ch));
+    }
+    let ed = eng2.press(Key::Restore);
+    assert!(!ed.consume);
+    assert_eq!(ed.delete, 0);
+    assert_eq!(ed.insert, "");
+}
+
+#[test]
+fn long_word() {
+    let mut eng = Engine::new(EngineConfig::default());
+    let keys = format!("{} vieetj", "a".repeat(200));
+    let out = type_keys(&mut eng, &keys);
+    assert!(out.ends_with(" việt"));
+}
+
+#[test]
+fn disabled_keeps_nothing() {
+    let mut eng = Engine::new(EngineConfig {
+        enabled: false,
+        ..Default::default()
+    });
+    for ch in "ssh root matkhau".chars() {
+        if ch == ' ' {
+            eng.press(Key::Boundary(ch));
+        } else {
+            eng.press(Key::Char(ch));
+        }
+        assert!(eng.is_idle());
+    }
+}
+
+#[test]
+fn set_config_mid_word_resets() {
+    let mut eng = Engine::new(EngineConfig::default());
+    for ch in ['v', 'i', 'e'] {
+        eng.press(Key::Char(ch));
+    }
+    eng.set_config(EngineConfig {
+        tone_style: ToneStyle::Traditional,
+        ..Default::default()
+    });
+    assert!(eng.is_idle());
+    let ed = eng.press(Key::Char('e'));
+    assert!(!ed.consume);
+    assert_eq!(ed.delete, 0);
+    assert_eq!(ed.insert, "");
+}
+
+#[test]
+fn backspace_mid_word_keeps_screen_synced_and_reverted_oo() {
+    let mut eng = Engine::new(EngineConfig::default());
+    // xooo -> xoo (Reverted), backspace -> xo, gõ o -> xoo (giữ khoá!)
+    assert_eq!(type_keys(&mut eng, "xooo\u{8}o"), "xoo");
+    // VNI + Traditional + Backspace
+    let mut vni = Engine::new(EngineConfig {
+        method: InputMethod::Vni,
+        tone_style: ToneStyle::Traditional,
+        ..Default::default()
+    });
+    assert_eq!(type_keys(&mut vni, "Tie6ng1\u{8}g"), "Tiếng");
+    vni.reset();
+    assert_eq!(type_keys(&mut vni, "hoa2\u{8}n"), "hòn");
+    vni.reset();
+    assert_eq!(type_keys(&mut vni, "hoa2\u{8}an"), "hoàn");
+}
