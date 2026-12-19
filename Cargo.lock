@@ -2788,6 +2788,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xone-os-windows"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "xone-ime-core",
+ "xone-session",
+ "zeroize",
+]
+
+[[package]]
 name = "xone-session"
 version = "0.1.0"
 dependencies = [
