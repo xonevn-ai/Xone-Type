@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import { useRef, type KeyboardEvent } from 'react';
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -18,17 +18,30 @@ export function Segmented<T extends string>({
   options,
   onChange,
 }: SegmentedProps<T>) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const selectAt = (nextIdx: number) => {
+    const opt = options[nextIdx];
+    if (!opt) return;
+    onChange(opt.value);
+    buttonRefs.current[nextIdx]?.focus();
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const idx = options.findIndex((o) => o.value === value);
     if (idx < 0) return;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
-      const next = options[(idx + 1) % options.length];
-      onChange(next.value);
+      selectAt((idx + 1) % options.length);
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const prev = options[(idx - 1 + options.length) % options.length];
-      onChange(prev.value);
+      selectAt((idx - 1 + options.length) % options.length);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      selectAt(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      selectAt(options.length - 1);
     }
   };
 
@@ -44,11 +57,14 @@ export function Segmented<T extends string>({
       }}
       className="inline-flex items-center gap-0.5 shrink-0"
     >
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const selected = opt.value === value;
         return (
           <button
             key={opt.value}
+            ref={(el) => {
+              buttonRefs.current[idx] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={selected}
@@ -59,8 +75,9 @@ export function Segmented<T extends string>({
               padding: '0 var(--space-3)',
               borderRadius: 'var(--control-radius)',
               fontSize: 'var(--fs-xs)',
-              backgroundColor: selected ? 'var(--accent)' : 'transparent',
-              color: selected ? 'var(--accent-fg)' : 'var(--fg-primary)',
+              backgroundColor: selected ? 'var(--segmented-active-bg)' : 'transparent',
+              color: selected ? 'var(--segmented-active-fg)' : 'var(--fg-primary)',
+              boxShadow: selected ? 'var(--segmented-active-shadow)' : 'none',
               transition: 'background-color var(--motion-fast) ease, color var(--motion-fast) ease',
             }}
             className="focus-ring font-medium cursor-pointer border-0"

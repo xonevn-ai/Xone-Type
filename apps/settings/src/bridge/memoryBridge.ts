@@ -184,13 +184,23 @@ export class MemorySettingsBridge implements SettingsBridge {
     this.emit();
   }
 
-  async restoreSnippet(item: SnippetItem): Promise<SnippetItem> {
+  async restoreSnippet(item: SnippetItem, index?: number): Promise<SnippetItem> {
     if (this.simulateWriteError) {
       throw new Error('Không thể hoàn tác xoá từ gõ tắt.');
     }
+    const duplicate = this.snapshot.snippets.some(
+      (s) => s.id === item.id || s.trigger.toLowerCase() === item.trigger.toLowerCase(),
+    );
+    if (duplicate) {
+      throw new Error(`Từ tắt "${item.trigger}" đã tồn tại.`);
+    }
+    const next = [...this.snapshot.snippets];
+    const insertAt =
+      index === undefined ? 0 : Math.max(0, Math.min(index, next.length));
+    next.splice(insertAt, 0, { ...item });
     this.snapshot = {
       ...this.snapshot,
-      snippets: [{ ...item }, ...this.snapshot.snippets],
+      snippets: next,
     };
     this.emit();
     return { ...item };

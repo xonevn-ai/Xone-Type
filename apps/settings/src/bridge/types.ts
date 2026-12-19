@@ -45,6 +45,6 @@ export interface SettingsBridge {
   updateSnippet(id: string, trigger: string, expansion: string): Promise<SnippetItem>;
   toggleSnippet(id: string, enabled: boolean): Promise<SnippetItem>;
   removeSnippet(id: string): Promise<void>;
-  restoreSnippet(item: SnippetItem): Promise<SnippetItem>;
+  restoreSnippet(item: SnippetItem, index?: number): Promise<SnippetItem>;
   subscribe(listener: (snapshot: SettingsSnapshot) => void): () => void;
 }

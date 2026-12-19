@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactNode } from 'react';
+import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import type { PageId } from '../bridge/types';
 import { XoneLogo } from './XoneLogo';
 
@@ -17,17 +17,30 @@ interface SidebarProps {
 }
 
 export function Sidebar({ items, activeId, onSelect, statusLabel }: SidebarProps) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const selectAt = (nextIdx: number) => {
+    const target = items[nextIdx];
+    if (!target) return;
+    onSelect(target.id);
+    buttonRefs.current[nextIdx]?.focus();
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const idx = items.findIndex((item) => item.id === activeId);
     if (idx < 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      const next = items[(idx + 1) % items.length];
-      onSelect(next.id);
+      selectAt((idx + 1) % items.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      const prev = items[(idx - 1 + items.length) % items.length];
-      onSelect(prev.id);
+      selectAt((idx - 1 + items.length) % items.length);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      selectAt(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      selectAt(items.length - 1);
     }
   };
 
@@ -39,16 +52,9 @@ export function Sidebar({ items, activeId, onSelect, statusLabel }: SidebarProps
         borderRight: '1px solid var(--border-subtle)',
         padding: 'var(--space-3)',
       }}
-      className="shrink-0 flex flex-col justify-between gap-4 select-none"
+      className="shrink-0 flex flex-col justify-between gap-4 select-none overflow-y-auto min-h-0"
     >
       <div className="flex flex-col gap-3">
-        {/* macOS Traffic Lights ở góc trên trái sidebar */}
-        <div className="os-controls-macos px-1 pt-1" aria-hidden="true">
-          <span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: 'var(--traffic-close)' }} />
-          <span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: 'var(--traffic-minimize)' }} />
-          <span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: 'var(--traffic-maximize)' }} />
-        </div>
-
         {/* Nhận diện ứng dụng */}
         <div className="flex items-center gap-2.5 px-1.5 py-1">
           <XoneLogo size="sm" />
@@ -70,14 +76,19 @@ export function Sidebar({ items, activeId, onSelect, statusLabel }: SidebarProps
           onKeyDown={handleKeyDown}
           className="flex flex-col gap-1"
         >
-          {items.map((item) => {
+          {items.map((item, idx) => {
             const selected = item.id === activeId;
             return (
               <button
                 key={item.id}
+                id={`tab-${item.id}`}
+                ref={(el) => {
+                  buttonRefs.current[idx] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={selected}
+                aria-controls={`panel-${item.id}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => onSelect(item.id)}
                 className="sidebar-item focus-ring"

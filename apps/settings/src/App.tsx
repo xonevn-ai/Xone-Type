@@ -173,11 +173,18 @@ export function App({ bridge: providedBridge }: AppProps) {
     if (!snapshot) return;
     setActionError(null);
     const prev = snapshot.config;
-    setSnapshot({ ...snapshot, config: { ...prev, ...patch } });
+    setSnapshot((curr) => (curr ? { ...curr, config: { ...curr.config, ...patch } } : curr));
     try {
       await bridge.updateConfig(patch);
     } catch (err) {
-      setSnapshot({ ...snapshot, config: prev });
+      setSnapshot((curr) => {
+        if (!curr) return curr;
+        const reverted = { ...curr.config };
+        for (const key of Object.keys(patch) as (keyof EngineConfigState)[]) {
+          (reverted as Record<string, unknown>)[key] = prev[key];
+        }
+        return { ...curr, config: reverted };
+      });
       setActionError(
         err instanceof Error ? err.message : 'Không thể lưu thay đổi. Đã hoàn trả giá trị cũ.',
       );
@@ -209,22 +216,25 @@ export function App({ bridge: providedBridge }: AppProps) {
       await bridge.removeSnippet(item.id);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể xoá từ gõ tắt.');
+      throw err;
     }
   };
 
-  const handleUndoRemoveSnippet = async (item: SnippetItem) => {
+  const handleUndoRemoveSnippet = async (item: SnippetItem, index: number) => {
     setActionError(null);
     try {
-      await bridge.restoreSnippet(item);
+      await bridge.restoreSnippet(item, index);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể hoàn tác.');
+      throw err;
     }
   };
 
   const activeNavItem = NAV_ITEMS.find((i) => i.id === activePage) ?? NAV_ITEMS[0];
+  const methodLabel = snapshot?.config.method === 'vni' ? 'VNI' : 'Telex';
   const statusLabel = snapshot
     ? snapshot.config.enabled
-      ? `Tiếng Việt · ${snapshot.config.method.toUpperCase()}`
+      ? `Tiếng Việt · ${methodLabel}`
       : 'Tiếng Anh (Tạm tắt)'
     : 'Đang tải...';
 
@@ -234,7 +244,7 @@ export function App({ bridge: providedBridge }: AppProps) {
     new URLSearchParams(window.location.search).has('os');
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="h-screen w-screen overflow-hidden flex flex-col">
       {import.meta.env.DEV && devMemoryBridge && !isScreenshotMode && (
         <DevToolbar
           os={snapshot?.os ?? initial.os}
@@ -256,9 +266,10 @@ export function App({ bridge: providedBridge }: AppProps) {
         />
       )}
 
-      <div className="flex-1 flex items-center justify-center p-6">
+      <div className="flex-1 min-h-0 flex">
         <Window
           title={activeNavItem.label}
+          activePageId={activeNavItem.id}
           onOpenTryPad={() => setTryPadOpen(true)}
           sidebar={
             <Sidebar

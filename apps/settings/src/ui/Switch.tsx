@@ -21,6 +21,7 @@ export function Switch({ id, checked, onChange, label, disabled = false }: Switc
         height: 24,
         padding: 2,
         backgroundColor: checked ? 'var(--switch-on)' : 'var(--switch-off)',
+        border: '1px solid var(--border-control)',
         transition: 'background-color var(--motion-fast) ease',
       }}
       className="focus-ring relative inline-flex shrink-0 items-center rounded-full cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"

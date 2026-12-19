@@ -18,7 +18,7 @@ interface SnippetsPageProps {
   onUpdate: (id: string, trigger: string, expansion: string) => Promise<void>;
   onToggleItem: (id: string, enabled: boolean) => Promise<void>;
   onRemove: (item: SnippetItem) => Promise<void>;
-  onUndoRemove: (item: SnippetItem) => Promise<void>;
+  onUndoRemove: (item: SnippetItem, index: number) => Promise<void>;
 }
 
 export function SnippetsPage({
@@ -37,7 +37,7 @@ export function SnippetsPage({
   const [trigger, setTrigger] = useState('');
   const [expansion, setExpansion] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  const [lastDeleted, setLastDeleted] = useState<SnippetItem | null>(null);
+  const [lastDeleted, setLastDeleted] = useState<{ item: SnippetItem; index: number } | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -79,15 +79,24 @@ export function SnippetsPage({
   };
 
   const handleDelete = async (item: SnippetItem) => {
-    await onRemove(item);
-    setLastDeleted(item);
+    const index = snippets.findIndex((s) => s.id === item.id);
+    try {
+      await onRemove(item);
+      setLastDeleted({ item, index: index < 0 ? 0 : index });
+    } catch {
+      // Lỗi xoá đã hiển thị ở Banner của App, không báo "Đã xoá".
+    }
   };
 
   const handleUndo = async () => {
     if (!lastDeleted) return;
-    const item = lastDeleted;
-    setLastDeleted(null);
-    await onUndoRemove(item);
+    const { item, index } = lastDeleted;
+    try {
+      await onUndoRemove(item, index);
+      setLastDeleted(null);
+    } catch {
+      // Giữ lại nút Hoàn tác để người dùng thử lại.
+    }
   };
 
   return (
@@ -109,7 +118,7 @@ export function SnippetsPage({
       {lastDeleted && (
         <Banner
           tone="info"
-          message={`Đã xoá từ tắt "${lastDeleted.trigger}".`}
+          message={`Đã xoá từ tắt "${lastDeleted.item.trigger}".`}
           action={
             <Button variant="secondary" onClick={handleUndo}>
               Hoàn tác

@@ -15,7 +15,7 @@ export function Group({ title, children }: GroupProps) {
             color: 'var(--fg-secondary)',
             paddingLeft: 'var(--space-1)',
           }}
-          className="font-semibold uppercase tracking-wide"
+          className="font-semibold"
         >
           {title}
         </h2>

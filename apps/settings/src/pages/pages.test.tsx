@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { MemorySettingsBridge } from '../bridge/memoryBridge';
@@ -77,5 +78,76 @@ describe('General and Snippets pages', () => {
       await user.click(screen.getByRole('button', { name: `Xoá ${trig}` }));
     }
     expect(await screen.findByText('Chưa có từ gõ tắt nào')).toBeInTheDocument();
+  });
+
+  it('does not show deleted banner on remove write error and restores snippet at original index without duplicates', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+
+    await screen.findByText('Bật gõ tiếng Việt');
+    await user.click(screen.getByRole('tab', { name: 'Gõ tắt' }));
+    expect(await screen.findByText('vn')).toBeInTheDocument();
+
+    bridge.simulateWriteError = true;
+    await user.click(screen.getByRole('button', { name: 'Xoá vn' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Không thể xoá');
+    expect(screen.queryByText(/Đã xoá từ tắt/)).not.toBeInTheDocument();
+    expect(screen.getByText('vn')).toBeInTheDocument();
+
+    bridge.simulateWriteError = false;
+    await user.click(screen.getByRole('button', { name: 'Xoá vn' }));
+    expect(await screen.findByText(/Đã xoá từ tắt "vn"/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Hoàn tác' }));
+    expect(await screen.findByText('vn')).toBeInTheDocument();
+
+    const snap = await bridge.getSnapshot();
+    expect(snap.snippets.map((s) => s.trigger)).toEqual(['xone', 'vn', 'tphcm']);
+    await expect(bridge.restoreSnippet(snap.snippets[1])).rejects.toThrow();
+  });
+
+  it('keeps outer shell locked to viewport height so only main content scrolls at 720x520', async () => {
+    const bridge = new MemorySettingsBridge('macos');
+    const { container } = render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain('h-screen');
+    expect(root.className).toContain('overflow-hidden');
+
+    const main = screen.getByRole('main');
+    expect(main.className).toContain('min-h-0');
+    expect(main.className).toContain('overflow-y-auto');
+    expect(main).not.toHaveAttribute('role', 'tabpanel');
+  });
+
+  it('passes axe accessibility audit with zero violations on General and Snippets', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    const { container } = render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    const generalAudit = await axe.run(container);
+    expect(generalAudit.violations).toEqual([]);
+
+    await user.click(screen.getByRole('tab', { name: 'Gõ tắt' }));
+    await screen.findByText('xone');
+    const snippetsAudit = await axe.run(container);
+    expect(snippetsAudit.violations).toEqual([]);
+  });
+
+  it('uses sentence-case group titles, Telex label (not TELEX), and concise descriptions', async () => {
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+    expect(await screen.findByText('Tiếng Việt · Telex')).toBeInTheDocument();
+    expect(screen.queryByText('Tiếng Việt · TELEX')).not.toBeInTheDocument();
+
+    const heading = screen.getByRole('heading', { name: 'Kiểu gõ & Bỏ dấu' });
+    expect(heading.className).not.toContain('uppercase');
+    expect(screen.getByText('Mới: hoà, thuý. Cũ: hòa, thúy.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Giữ nguyên những từ như error, windows khi bấm phím cách.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Chọn quy tắc phím Telex hoặc VNI')).not.toBeInTheDocument();
   });
 });

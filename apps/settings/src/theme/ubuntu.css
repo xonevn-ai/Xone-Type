@@ -15,7 +15,11 @@
   --accent-hover: #9a2f0a;
   --accent-fg: #ffffff;
   --switch-on: #b5380d;
-  --switch-off: #78716c;
+  --switch-off: #76716c;
+  --border-control: #76716c;
+  --segmented-active-bg: #b5380d;
+  --segmented-active-fg: #ffffff;
+  --segmented-active-shadow: none;
   --focus-ring: #b5380d;
   --logo-bg: #b5380d;
 
@@ -44,8 +48,12 @@
   --accent: #b5380d;
   --accent-hover: #c94112;
   --accent-fg: #ffffff;
-  --switch-on: #b5380d;
-  --switch-off: #57534e;
+  --switch-on: #e95420;
+  --switch-off: #8a8580;
+  --border-control: #8a8580;
+  --segmented-active-bg: #b5380d;
+  --segmented-active-fg: #ffffff;
+  --segmented-active-shadow: none;
   --focus-ring: #fb923c;
   --logo-bg: #b5380d;
 

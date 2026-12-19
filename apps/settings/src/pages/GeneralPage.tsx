@@ -16,7 +16,6 @@ export function GeneralPage({ config, osLabel, onUpdate }: GeneralPageProps) {
       <Group title="Kiểu gõ & Bỏ dấu">
         <Row
           title="Bật gõ tiếng Việt"
-          description="Áp dụng bảng luật âm tiết cho mọi ứng dụng đang nhập"
           control={
             <Switch
               checked={config.enabled}
@@ -27,7 +26,6 @@ export function GeneralPage({ config, osLabel, onUpdate }: GeneralPageProps) {
         />
         <Row
           title="Kiểu gõ"
-          description="Chọn quy tắc phím Telex hoặc VNI"
           control={
             <Segmented
               label="Kiểu gõ"
@@ -42,7 +40,7 @@ export function GeneralPage({ config, osLabel, onUpdate }: GeneralPageProps) {
         />
         <Row
           title="Quy tắc đặt dấu"
-          description="Áp dụng cho các vần mở oa, oe, uy"
+          description="Mới: hoà, thuý. Cũ: hòa, thúy."
           control={
             <Segmented
               label="Quy tắc đặt dấu"
@@ -60,7 +58,7 @@ export function GeneralPage({ config, osLabel, onUpdate }: GeneralPageProps) {
       <Group title="Tối ưu gõ & Hệ thống">
         <Row
           title="Tự giữ từ tiếng Anh"
-          description="Trả nguyên phím thô khi ngắt từ nếu khớp từ điển ngoại lệ"
+          description="Giữ nguyên những từ như error, windows khi bấm phím cách."
           control={
             <Switch
               checked={config.auto_restore_english}

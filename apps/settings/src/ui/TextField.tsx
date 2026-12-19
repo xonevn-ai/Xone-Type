@@ -37,7 +37,7 @@ export function TextField({
           fontSize: 'var(--fs-sm)',
           backgroundColor: 'var(--bg-surface)',
           color: 'var(--fg-primary)',
-          border: '1px solid var(--border-subtle)',
+          border: '1px solid var(--border-control)',
           ...style,
         }}
         className={`focus-ring w-full ${className}`}

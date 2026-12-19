@@ -22,10 +22,15 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
 
     const panel = panelRef.current;
     if (panel) {
-      const focusable = panel.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      const formField = panel.querySelector<HTMLElement>(
+        'input:not(:disabled), select:not(:disabled), textarea:not(:disabled)',
       );
-      if (focusable.length > 0) {
+      const focusable = panel.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      );
+      if (formField) {
+        formField.focus();
+      } else if (focusable.length > 0) {
         focusable[0].focus();
       } else {
         panel.focus();

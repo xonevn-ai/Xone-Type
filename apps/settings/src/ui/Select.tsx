@@ -25,7 +25,7 @@ export function Select({ label, value, options, onChange, className = '', ...res
         fontSize: 'var(--fs-sm)',
         backgroundColor: 'var(--bg-surface)',
         color: 'var(--fg-primary)',
-        border: '1px solid var(--border-subtle)',
+        border: '1px solid var(--border-control)',
       }}
       className={`focus-ring cursor-pointer ${className}`}
       {...rest}

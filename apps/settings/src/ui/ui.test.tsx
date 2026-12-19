@@ -108,4 +108,62 @@ describe('UI components keyboard & accessibility', () => {
     await user.keyboard('{ArrowDown}');
     expect(onSelect).toHaveBeenCalledWith('snippets');
   });
+
+  it('Sidebar and Segmented move keyboard focus on arrow keys', async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const [tabId, setTabId] = useState<'general' | 'snippets'>('general');
+      const [method, setMethod] = useState<'telex' | 'vni'>('telex');
+      return (
+        <div>
+          <Sidebar
+            items={[
+              { id: 'general', label: 'Chung', icon: <span>G</span>, iconTintVar: '--icon-general' },
+              { id: 'snippets', label: 'Gõ tắt', icon: <span>S</span>, iconTintVar: '--icon-snippets' },
+            ]}
+            activeId={tabId}
+            onSelect={(id) => setTabId(id as 'general' | 'snippets')}
+            statusLabel="Tiếng Việt"
+          />
+          <Segmented
+            label="Kiểu gõ"
+            value={method}
+            options={[
+              { value: 'telex', label: 'Telex' },
+              { value: 'vni', label: 'VNI' },
+            ]}
+            onChange={setMethod}
+          />
+        </div>
+      );
+    }
+    render(<Harness />);
+    const generalTab = screen.getByRole('tab', { name: 'Chung' });
+    generalTab.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByRole('tab', { name: 'Gõ tắt' })).toHaveFocus();
+
+    const telexRadio = screen.getByRole('radio', { name: 'Telex' });
+    telexRadio.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(screen.getByRole('radio', { name: 'VNI' })).toHaveFocus();
+  });
+
+  it('Dialog focuses the first input field when opened', async () => {
+    const user = userEvent.setup();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <Button onClick={() => setOpen(true)}>Mở</Button>
+          <Dialog open={open} title="Thêm gõ tắt" onClose={() => setOpen(false)}>
+            <TextField label="Từ tắt" />
+          </Dialog>
+        </div>
+      );
+    }
+    render(<Harness />);
+    await user.click(screen.getByRole('button', { name: 'Mở' }));
+    expect(screen.getByLabelText('Từ tắt')).toHaveFocus();
+  });
 });
