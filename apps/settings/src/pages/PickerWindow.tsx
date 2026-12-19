@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -17,6 +18,7 @@ import type {
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
+import { XoneLogo } from '../ui/XoneLogo';
 
 interface PickerWindowProps {
   bridge: SettingsBridge;
@@ -33,7 +35,22 @@ const SKIN_TONES = [
   { tone: 5, swatch: '👋🏿', label: 'Tối' },
 ] as const;
 
-const COLS = 8;
+const GROUP_ICONS: Record<string, string> = {
+  recent: '🕒',
+  smileys: '😊',
+  people: '👋',
+  animals: '🐾',
+  food: '🍜',
+  travel: '✈️',
+  activities: '⚽',
+  objects: '💡',
+  symbols: '🔣',
+  flags: '🏳️',
+  math_symbols: '∑',
+};
+
+const EMOJI_COLS = 8;
+const STICKER_COLS = 4;
 const MAX_RESULTS = 200;
 // Lướt theo nhóm phải thấy đủ biểu tượng; nhóm lớn nhất hiện có 374 mục.
 const MAX_GROUP_ITEMS = 2500;
@@ -49,6 +66,134 @@ function detectSystemTheme(): ThemeMode {
   return 'light';
 }
 
+function detectReducedMotion(): boolean {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true;
+  }
+  return false;
+}
+
+interface StickerTileProps {
+  item: SymbolItem;
+  index: number;
+  isSelected: boolean;
+  shouldAnimate: boolean;
+  bridge: SettingsBridge;
+  assetCache: React.MutableRefObject<Map<string, string>>;
+  buttonRef: (el: HTMLButtonElement | null) => void;
+  onFocusItem: (stickerId: string, index: number) => void;
+  onBlurItem: (stickerId: string) => void;
+  onHoverChange: (stickerId: string | null, index?: number) => void;
+  onSelect: (item: SymbolItem) => void;
+}
+
+function StickerTile({
+  item,
+  index,
+  isSelected,
+  shouldAnimate,
+  bridge,
+  assetCache,
+  buttonRef,
+  onFocusItem,
+  onBlurItem,
+  onHoverChange,
+  onSelect,
+}: StickerTileProps) {
+  const [webpUrl, setWebpUrl] = useState<string | null>(
+    () => assetCache.current.get(`${item.id}:webp`) ?? null,
+  );
+  const [gifUrl, setGifUrl] = useState<string | null>(
+    () => assetCache.current.get(`${item.id}:gif`) ?? null,
+  );
+
+  useEffect(() => {
+    const key = `${item.id}:webp`;
+    const cached = assetCache.current.get(key);
+    if (cached) {
+      setWebpUrl(cached);
+      return;
+    }
+    let cancelled = false;
+    void bridge
+      .getStickerAsset(item.id, 'webp')
+      .then((url) => {
+        assetCache.current.set(key, url);
+        if (!cancelled) setWebpUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, item.id, assetCache]);
+
+  useEffect(() => {
+    if (!shouldAnimate) return;
+    const key = `${item.id}:gif`;
+    const cached = assetCache.current.get(key);
+    if (cached) {
+      setGifUrl(cached);
+      return;
+    }
+    let cancelled = false;
+    void bridge
+      .getStickerAsset(item.id, 'gif')
+      .then((url) => {
+        assetCache.current.set(key, url);
+        if (!cancelled) setGifUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, item.id, shouldAnimate, assetCache]);
+
+  const activeSrc = shouldAnimate && gifUrl ? gifUrl : webpUrl;
+
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-label={item.name_vi}
+      title={item.name_vi}
+      aria-pressed={isSelected}
+      onFocus={() => onFocusItem(item.id, index)}
+      onBlur={() => onBlurItem(item.id)}
+      onMouseEnter={() => onHoverChange(item.id, index)}
+      onMouseLeave={() => onHoverChange(null)}
+      onClick={() => onSelect(item)}
+      style={{
+        height: 76,
+        padding: 'var(--space-1)',
+        borderRadius: 'var(--control-radius)',
+        backgroundColor: isSelected ? 'var(--bg-hover)' : 'var(--bg-surface)',
+        border: isSelected ? '1px solid var(--accent)' : '1px solid var(--border-subtle)',
+      }}
+      className="focus-ring flex items-center justify-center cursor-pointer select-none overflow-hidden"
+    >
+      {activeSrc ? (
+        <img
+          src={activeSrc}
+          alt=""
+          className="w-full h-full object-contain pointer-events-none"
+          draggable={false}
+        />
+      ) : (
+        <span
+          style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-secondary)' }}
+          className="truncate px-1"
+        >
+          {item.name_vi}
+        </span>
+      )}
+    </button>
+  );
+}
+
 export function PickerWindow({
   bridge,
   initialOs = 'macos',
@@ -59,12 +204,20 @@ export function PickerWindow({
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<SymbolItem[]>([]);
   const [skinTone, setSkinTone] = useState<number>(0);
+  const [stickerAnimated, setStickerAnimated] = useState<boolean>(true);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [hoveredStickerId, setHoveredStickerId] = useState<string | null>(null);
+  const [focusedStickerId, setFocusedStickerId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(() => initialTheme ?? detectSystemTheme());
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    detectReducedMotion(),
+  );
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const gridButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const assetCacheRef = useRef<Map<string, string>>(new Map());
   const hasAutoSelectedGroup = useRef(false);
 
   const focusSearch = useCallback(() => {
@@ -78,6 +231,7 @@ export function PickerWindow({
       const st = await bridge.getPickerState();
       setPickerState(st);
       setSkinTone(st.skin_tone);
+      setStickerAnimated(st.sticker_animated);
       if (!hasAutoSelectedGroup.current) {
         hasAutoSelectedGroup.current = true;
         setActiveGroup(st.recent.length > 0 ? 'recent' : 'smileys');
@@ -110,6 +264,14 @@ export function PickerWindow({
   }, [initialTheme]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
     void refreshState();
     focusSearch();
     const unsubSnapshot = bridge.subscribe(() => {
@@ -118,6 +280,8 @@ export function PickerWindow({
     const unsubOpened = bridge.onPickerOpened(() => {
       setQuery('');
       setErrorMsg(null);
+      setHoveredStickerId(null);
+      setFocusedStickerId(null);
       void refreshState();
       focusSearch();
     });
@@ -141,6 +305,8 @@ export function PickerWindow({
         if (!cancelled) {
           setItems(found);
           setSelectedIndex(0);
+          setHoveredStickerId(null);
+          setFocusedStickerId(null);
         }
       } catch (err) {
         if (!cancelled) {
@@ -159,15 +325,21 @@ export function PickerWindow({
       if (!item) return;
       setErrorMsg(null);
       try {
-        await bridge.insertSymbol(item.id, skinTone);
+        if (item.kind === 'sticker') {
+          await bridge.insertSticker(item.id, stickerAnimated);
+        } else {
+          await bridge.insertSymbol(item.id, skinTone);
+        }
         setQuery('');
+        setHoveredStickerId(null);
+        setFocusedStickerId(null);
         await refreshState();
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Không thể chèn biểu tượng.');
         focusSearch();
       }
     },
-    [bridge, skinTone, refreshState, focusSearch],
+    [bridge, skinTone, stickerAnimated, refreshState, focusSearch],
   );
 
   const handleDismiss = useCallback(async () => {
@@ -200,6 +372,15 @@ export function PickerWindow({
     }
   };
 
+  const handleStickerAnimatedChange = async (nextAnimated: boolean) => {
+    setStickerAnimated(nextAnimated);
+    try {
+      await bridge.setStickerAnimated(nextAnimated);
+    } catch {
+      // Giữ trạng thái cục bộ nếu không ghi được
+    }
+  };
+
   const handleClearRecent = async () => {
     setErrorMsg(null);
     try {
@@ -210,6 +391,11 @@ export function PickerWindow({
       setErrorMsg(err instanceof Error ? err.message : 'Không thể xoá mục Hay dùng.');
     }
   };
+
+  const colsForIndex = useCallback(
+    (idx: number) => (items[idx]?.kind === 'sticker' ? STICKER_COLS : EMOJI_COLS),
+    [items],
+  );
 
   const moveSelection = (delta: number, moveFocusToGrid: boolean) => {
     if (items.length === 0) return;
@@ -231,14 +417,15 @@ export function PickerWindow({
       void handleInsert(items[selectedIndex]);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      moveSelection(COLS, false);
+      moveSelection(colsForIndex(selectedIndex), false);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      moveSelection(-COLS, false);
+      moveSelection(-colsForIndex(selectedIndex), false);
     }
   };
 
   const handleGridKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = colsForIndex(selectedIndex);
     if (e.key === 'Escape') {
       e.preventDefault();
       void handleDismiss();
@@ -250,19 +437,58 @@ export function PickerWindow({
       moveSelection(-1, true);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      moveSelection(COLS, true);
+      moveSelection(step, true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (selectedIndex < COLS) {
+      if (selectedIndex < step) {
         searchInputRef.current?.focus();
       } else {
-        moveSelection(-COLS, true);
+        moveSelection(-step, true);
       }
     }
   };
 
-  const activeItem = items[selectedIndex];
   const groups = pickerState?.groups ?? [];
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (groups.length === 0) return;
+    const currentIdx = Math.max(
+      0,
+      groups.findIndex((g) => g.id === activeGroup),
+    );
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (currentIdx + 1) % groups.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (currentIdx - 1 + groups.length) % groups.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = groups.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      setQuery('');
+      setActiveGroup(groups[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
+  const { indexedStickers, indexedSymbols } = useMemo(() => {
+    const stickers: { item: SymbolItem; index: number }[] = [];
+    const symbols: { item: SymbolItem; index: number }[] = [];
+    items.forEach((item, index) => {
+      if (item.kind === 'sticker') {
+        stickers.push({ item, index });
+      } else {
+        symbols.push({ item, index });
+      }
+    });
+    return { indexedStickers: stickers, indexedSymbols: symbols };
+  }, [items]);
+
+  const activeItem = items[selectedIndex];
+  const isSearchActive = query.trim().length > 0;
+  const activeGroupMeta = groups.find((g) => g.id === activeGroup);
   const warningText =
     errorMsg ??
     (pickerState && !pickerState.status.agent_running
@@ -305,7 +531,7 @@ export function PickerWindow({
               autoCorrect="off"
               autoCapitalize="off"
               spellCheck={false}
-              placeholder="Tìm: phở, pho, love, :tim..."
+              placeholder="Tìm: phở, deadline, :tim"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}
@@ -375,50 +601,66 @@ export function PickerWindow({
           </div>
         </div>
 
-        {/* Thanh nhóm biểu tượng */}
+        {/* Thanh nhóm biểu tượng & sticker gọn trên một hàng */}
         <div
           role="tablist"
           aria-label="Nhóm biểu tượng"
-          className="flex items-center gap-1 overflow-x-auto pb-0.5"
+          onKeyDown={handleTabKeyDown}
+          className="flex items-center gap-0.5 overflow-x-auto pb-0.5"
         >
-          {groups.map((grp) => {
-            const active = activeGroup === grp.id && query.trim().length === 0;
+          {groups.map((grp, idx) => {
+            const active = activeGroup === grp.id && !isSearchActive;
+            const icon = GROUP_ICONS[grp.id];
+            const isXone = grp.id === 'xone';
             return (
               <button
                 key={grp.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-label={grp.name_vi}
+                title={grp.name_vi}
                 onClick={() => {
                   setQuery('');
                   setActiveGroup(grp.id);
                 }}
                 style={{
-                  minHeight: 28,
-                  padding: '2px var(--space-2)',
-                  fontSize: 'var(--fs-xs)',
+                  minHeight: 'var(--hit-min)',
+                  minWidth: isXone ? 48 : 28,
+                  padding: isXone ? '2px var(--space-2)' : '2px var(--space-1)',
+                  fontSize: isXone ? 'var(--fs-xs)' : 'var(--fs-md)',
                   borderRadius: 'var(--control-radius)',
                   backgroundColor: active ? 'var(--accent)' : 'transparent',
                   color: active ? 'var(--accent-fg)' : 'var(--fg-secondary)',
                   border: '1px solid transparent',
                 }}
-                className="focus-ring shrink-0 font-medium whitespace-nowrap cursor-pointer hover:opacity-90"
+                className="focus-ring shrink-0 inline-flex items-center justify-center gap-1 font-medium whitespace-nowrap cursor-pointer hover:opacity-90"
               >
-                {grp.name_vi}
+                {isXone ? (
+                  <>
+                    <XoneLogo size="xs" />
+                    <span>Xone</span>
+                  </>
+                ) : (
+                  <span aria-hidden="true">{icon ?? grp.name_vi}</span>
+                )}
               </button>
             );
           })}
         </div>
       </header>
 
-      {/* Lưới biểu tượng cuộn độc lập */}
+      {/* Lưới biểu tượng & sticker cuộn độc lập */}
       <main
         style={{ padding: 'var(--space-2) var(--space-3)' }}
         className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2"
       >
         {warningText && <Banner tone="error" message={warningText} />}
 
-        {activeGroup === 'recent' && query.trim().length === 0 && items.length > 0 && (
+        {!isSearchActive && activeGroup === 'recent' && items.length > 0 && (
           <div className="flex items-center justify-between">
             <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-secondary)' }}>
               Đã dùng gần đây ({items.length}/32)
@@ -430,53 +672,161 @@ export function PickerWindow({
           </div>
         )}
 
+        {!isSearchActive && activeGroup === 'xone' && (
+          <div className="flex items-center justify-between gap-2">
+            <span
+              style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-secondary)' }}
+              className="font-medium truncate"
+            >
+              Sticker Xone ({indexedStickers.length})
+            </span>
+            <div
+              role="radiogroup"
+              aria-label="Chế độ dán sticker"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderRadius: 'var(--control-radius)',
+                padding: 2,
+              }}
+              className="inline-flex items-center gap-0.5 shrink-0"
+            >
+              {[
+                { value: true, label: 'Động' },
+                { value: false, label: 'Tĩnh' },
+              ].map((opt) => {
+                const checked = stickerAnimated === opt.value;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    onClick={() => void handleStickerAnimatedChange(opt.value)}
+                    style={{
+                      minHeight: 24,
+                      padding: '1px var(--space-2)',
+                      fontSize: 'var(--fs-xs)',
+                      borderRadius: 'var(--control-radius)',
+                      backgroundColor: checked ? 'var(--segmented-active-bg)' : 'transparent',
+                      color: checked ? 'var(--segmented-active-fg)' : 'var(--fg-secondary)',
+                      boxShadow: checked ? 'var(--segmented-active-shadow)' : 'none',
+                    }}
+                    className="focus-ring border-0 font-medium cursor-pointer"
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {!isSearchActive &&
+          activeGroup !== 'recent' &&
+          activeGroup !== 'xone' &&
+          activeGroupMeta && (
+            <div className="flex items-center justify-between">
+              <span
+                style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-secondary)' }}
+                className="font-medium"
+              >
+                {activeGroupMeta.name_vi}
+              </span>
+            </div>
+          )}
+
         {items.length === 0 ? (
           <EmptyState
             title={
-              activeGroup === 'recent' && query.trim().length === 0
+              activeGroup === 'recent' && !isSearchActive
                 ? 'Chưa có biểu tượng hay dùng'
                 : 'Không tìm thấy biểu tượng phù hợp'
             }
             description={
-              activeGroup === 'recent' && query.trim().length === 0
+              activeGroup === 'recent' && !isSearchActive
                 ? 'Biểu tượng bạn chèn từ bảng này sẽ tự động xuất hiện ở đây (tối đa 32 mục).'
                 : 'Thử từ khoá khác bằng tiếng Việt có dấu, không dấu hoặc tiếng Anh.'
             }
           />
         ) : (
-          <div
-            role="group"
-            aria-label="Danh sách biểu tượng"
-            onKeyDown={handleGridKeyDown}
-            className="grid grid-cols-8 gap-1"
-          >
-            {items.map((item, idx) => {
-              const isSelected = idx === selectedIndex;
-              return (
-                <button
-                  key={item.id}
-                  ref={(el) => {
-                    gridButtonRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  aria-label={`${item.name_vi}${item.shortcode ? ` (:${item.shortcode})` : ''}`}
-                  aria-pressed={isSelected}
-                  onFocus={() => setSelectedIndex(idx)}
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={() => void handleInsert(item)}
-                  style={{
-                    height: 36,
-                    fontSize: 'var(--fs-xl)',
-                    borderRadius: 'var(--control-radius)',
-                    backgroundColor: isSelected ? 'var(--bg-hover)' : 'transparent',
-                    border: isSelected ? '1px solid var(--accent)' : '1px solid transparent',
-                  }}
-                  className="focus-ring flex items-center justify-center cursor-pointer select-none leading-none"
-                >
-                  {item.glyph}
-                </button>
-              );
-            })}
+          <div onKeyDown={handleGridKeyDown} className="flex flex-col gap-2">
+            {indexedStickers.length > 0 && (
+              <div
+                role="group"
+                aria-label="Danh sách sticker Xone"
+                className="grid grid-cols-4 gap-2"
+              >
+                {indexedStickers.map(({ item, index }) => {
+                  const isSelected = index === selectedIndex;
+                  const shouldAnimate =
+                    stickerAnimated &&
+                    !prefersReducedMotion &&
+                    (hoveredStickerId === item.id || focusedStickerId === item.id);
+                  return (
+                    <StickerTile
+                      key={item.id}
+                      item={item}
+                      index={index}
+                      isSelected={isSelected}
+                      shouldAnimate={shouldAnimate}
+                      bridge={bridge}
+                      assetCache={assetCacheRef}
+                      buttonRef={(el) => {
+                        gridButtonRefs.current[index] = el;
+                      }}
+                      onFocusItem={(id, idx) => {
+                        setFocusedStickerId(id);
+                        setSelectedIndex(idx);
+                      }}
+                      onBlurItem={(id) => {
+                        setFocusedStickerId((prev) => (prev === id ? null : prev));
+                      }}
+                      onHoverChange={(id, idx) => {
+                        setHoveredStickerId(id);
+                        if (typeof idx === 'number') setSelectedIndex(idx);
+                      }}
+                      onSelect={(chosen) => void handleInsert(chosen)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {indexedSymbols.length > 0 && (
+              <div
+                role="group"
+                aria-label="Danh sách biểu tượng"
+                className="grid grid-cols-8 gap-1"
+              >
+                {indexedSymbols.map(({ item, index }) => {
+                  const isSelected = index === selectedIndex;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        gridButtonRefs.current[index] = el;
+                      }}
+                      type="button"
+                      aria-label={`${item.name_vi}${item.shortcode ? ` (:${item.shortcode})` : ''}`}
+                      aria-pressed={isSelected}
+                      onFocus={() => setSelectedIndex(index)}
+                      onMouseEnter={() => setSelectedIndex(index)}
+                      onClick={() => void handleInsert(item)}
+                      style={{
+                        height: 36,
+                        fontSize: 'var(--fs-xl)',
+                        borderRadius: 'var(--control-radius)',
+                        backgroundColor: isSelected ? 'var(--bg-hover)' : 'transparent',
+                        border: isSelected ? '1px solid var(--accent)' : '1px solid transparent',
+                      }}
+                      className="focus-ring flex items-center justify-center cursor-pointer select-none leading-none"
+                    >
+                      {item.glyph}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -494,10 +844,14 @@ export function PickerWindow({
       >
         <span className="truncate min-w-0">
           {activeItem
-            ? `${activeItem.glyph} ${activeItem.name_vi}${activeItem.shortcode ? ` · :${activeItem.shortcode}` : ''}`
+            ? activeItem.kind === 'sticker'
+              ? `${activeItem.name_vi} · ${stickerAnimated ? 'Dán động' : 'Dán tĩnh'}`
+              : `${activeItem.glyph} ${activeItem.name_vi}${activeItem.shortcode ? ` · :${activeItem.shortcode}` : ''}`
             : 'Nhập để tìm hoặc chọn nhóm'}
         </span>
-        <span className="shrink-0">Enter chèn · Esc đóng</span>
+        <span className="shrink-0">
+          {activeItem?.kind === 'sticker' ? 'Enter dán · Esc đóng' : 'Enter chèn · Esc đóng'}
+        </span>
       </footer>
     </div>
   );

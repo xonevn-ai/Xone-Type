@@ -169,6 +169,8 @@ pub struct AppConfig {
     pub esc_restore: bool,
     pub remember_app_state: bool,
     pub emoji_skin_tone: u8,
+    #[serde(default = "default_true")]
+    pub sticker_animated: bool,
     pub snippets: Vec<SnippetConfig>,
     pub word_exceptions: Vec<WordExceptionConfig>,
     pub app_states: Vec<AppStateConfig>,
@@ -198,6 +200,7 @@ impl Default for AppConfig {
             esc_restore: true,
             remember_app_state: false,
             emoji_skin_tone: 0,
+            sticker_animated: true,
             snippets: Vec::new(),
             word_exceptions: Vec::new(),
             app_states: Vec::new(),
@@ -683,6 +686,7 @@ snippets = []
         assert!(cfg.enable_emoji_shortcodes);
         assert_eq!(cfg.picker_shortcut, PickerShortcut::CtrlAltE);
         assert_eq!(cfg.emoji_skin_tone, 0);
+        assert!(cfg.sticker_animated);
         assert!(!cfg.remember_app_state);
         assert!(cfg.word_exceptions.is_empty());
         assert!(cfg.app_states.is_empty());
@@ -712,6 +716,7 @@ snippets = []
             cfg.toggle_shortcut = ToggleShortcut::DoubleShift;
             cfg.esc_restore = false;
             cfg.remember_app_state = true;
+            cfg.sticker_animated = false;
             cfg.word_exceptions.push(WordExceptionConfig {
                 id: "ex1".into(),
                 word: "xone".into(),
@@ -731,6 +736,7 @@ snippets = []
         assert_eq!(cfg.toggle_shortcut, ToggleShortcut::DoubleShift);
         assert!(!cfg.esc_restore);
         assert!(cfg.remember_app_state);
+        assert!(!cfg.sticker_animated);
         assert_eq!(cfg.word_exceptions.len(), 1);
         assert_eq!(cfg.word_exceptions[0].word, "xone");
         assert_eq!(cfg.app_states.len(), 1);

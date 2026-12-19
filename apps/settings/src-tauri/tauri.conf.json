@@ -26,10 +26,10 @@
         "label": "picker",
         "title": "Biểu tượng & Ký hiệu — XONE Type",
         "url": "index.html?view=picker",
-        "width": 360,
-        "height": 420,
-        "minWidth": 320,
-        "minHeight": 360,
+        "width": 400,
+        "height": 460,
+        "minWidth": 360,
+        "minHeight": 400,
         "resizable": false,
         "decorations": true,
         "alwaysOnTop": true,
@@ -42,6 +42,9 @@
   },
   "bundle": {
     "active": false,
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

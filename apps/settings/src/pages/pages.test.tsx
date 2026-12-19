@@ -457,4 +457,59 @@ describe('General and Snippets pages', () => {
     const audit = await axe.run(container);
     expect(audit.violations).toEqual([]);
   });
+
+  it('nhóm Xone đứng sau Hay dùng, hỗ trợ tìm có/không dấu, Động/Tĩnh, rê chuột phát động và giảm chuyển động', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    const assetSpy = vi.spyOn(bridge, 'getStickerAsset');
+    const { container } = render(<PickerWindow bridge={bridge} initialTheme="light" />);
+
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs[0]).toHaveAttribute('aria-label', 'Hay dùng');
+    expect(tabs[1]).toHaveAttribute('aria-label', 'Xone');
+
+    await user.click(tabs[1]);
+    const xoneGrid = await screen.findByRole('group', { name: 'Danh sách sticker Xone' });
+    expect(xoneGrid).toHaveClass('grid-cols-4');
+
+    // Mặc định nút Động bật; khi nghỉ chỉ nạp .webp, rê chuột vào mới nạp .gif
+    const animatedRadio = screen.getByRole('radio', { name: 'Động' });
+    const staticRadio = screen.getByRole('radio', { name: 'Tĩnh' });
+    expect(animatedRadio).toHaveAttribute('aria-checked', 'true');
+    expect(assetSpy.mock.calls.some((c) => c[1] === 'gif')).toBe(false);
+
+    const hetTienBtn = await screen.findByRole('button', { name: 'Bé Phím · Hết tiền' });
+    await user.hover(hetTienBtn);
+    await waitFor(() =>
+      expect(assetSpy.mock.calls.some((c) => c[0] === 'be-phim-het-tien' && c[1] === 'gif')).toBe(
+        true,
+      ),
+    );
+
+    // Chuyển sang Tĩnh thì rê chuột không gọi gif nữa và dán ở chế độ static
+    await user.click(staticRadio);
+    expect(staticRadio).toHaveAttribute('aria-checked', 'true');
+    expect((await bridge.getPickerState()).sticker_animated).toBe(false);
+
+    const countBeforeHover = assetSpy.mock.calls.filter((c) => c[1] === 'gif').length;
+    const deadlineBtn = screen.getByRole('button', { name: 'Bé Phím · Deadline' });
+    await user.hover(deadlineBtn);
+    expect(assetSpy.mock.calls.filter((c) => c[1] === 'gif').length).toBe(countBeforeHover);
+
+    await user.click(deadlineBtn);
+    expect(bridge.insertedStickers).toEqual([{ id: 'be-phim-deadline', animated: false }]);
+
+    // Tìm theo tiếng Việt có dấu, không dấu và từ khoá
+    const search = screen.getByRole('textbox', { name: 'Tìm emoji và ký hiệu' });
+    for (const q of ['het tien', 'hết tiền', 'deadline', 'luong ve']) {
+      await user.clear(search);
+      await user.type(search, q);
+      await waitFor(() => {
+        expect(screen.getByRole('group', { name: 'Danh sách sticker Xone' })).toBeInTheDocument();
+      });
+    }
+
+    const audit = await axe.run(container);
+    expect(audit.violations).toEqual([]);
+  });
 });

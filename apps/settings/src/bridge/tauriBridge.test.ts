@@ -39,6 +39,21 @@ test('gửi đúng tên lệnh và tham số M3b sang Tauri', async () => {
     skinTone: 0,
   });
 
+  await bridge.getStickerAsset('be-phim-cam-on', 'webp');
+  expect(invoke).toHaveBeenCalledWith('get_sticker_asset', {
+    stickerId: 'be-phim-cam-on',
+    kind: 'webp',
+  });
+
+  await bridge.insertSticker('be-phim-cam-on', true);
+  expect(invoke).toHaveBeenCalledWith('insert_sticker', {
+    stickerId: 'be-phim-cam-on',
+    animated: true,
+  });
+
+  await bridge.setStickerAnimated(false);
+  expect(invoke).toHaveBeenCalledWith('set_sticker_animated', { animated: false });
+
   await bridge.searchSymbols('pho', 'food', 2, 50);
   expect(invoke).toHaveBeenCalledWith('search_symbols', {
     query: 'pho',

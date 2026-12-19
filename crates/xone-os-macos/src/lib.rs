@@ -19,6 +19,7 @@ pub mod input_source;
 pub mod permission;
 #[cfg(target_os = "macos")]
 pub mod secure;
+pub mod sticker_paste;
 #[cfg(target_os = "macos")]
 pub mod tap;
 

@@ -32,6 +32,7 @@ const INITIAL_SHORTCODES: ShortcodeItem[] = [
 
 const PICKER_GROUPS: SymbolGroup[] = [
   { id: 'recent', name_vi: 'Hay dùng', kind: 'recent' },
+  { id: 'xone', name_vi: 'Xone', kind: 'image_pack' },
   { id: 'smileys', name_vi: 'Mặt cười & Cảm xúc', kind: 'unicode' },
   { id: 'people', name_vi: 'Con người & Cơ thể', kind: 'unicode' },
   { id: 'food', name_vi: 'Ẩm thực', kind: 'unicode' },
@@ -168,6 +169,102 @@ const DEV_SYMBOLS: DevSymbolEntry[] = [
     search_vi: 'dấu tích đúng',
     search_ascii: 'dau tich dung check mark',
   },
+  {
+    id: 'be-phim-cam-on',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Bé Phím · Cảm ơn',
+    name_en: 'Bé Phím',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'bé phím cảm ơn biết ơn',
+    search_ascii: 'be phim cam on thank xone',
+  },
+  {
+    id: 'be-phim-deadline',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Bé Phím · Deadline',
+    name_en: 'Bé Phím',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'bé phím deadline hạn chót',
+    search_ascii: 'be phim deadline han chot xone',
+  },
+  {
+    id: 'be-phim-het-tien',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Bé Phím · Hết tiền',
+    name_en: 'Bé Phím',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'bé phím hết tiền nghèo',
+    search_ascii: 'be phim het tien ngheo broke xone',
+  },
+  {
+    id: 'be-phim-luong-ve',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Bé Phím · Lương về',
+    name_en: 'Bé Phím',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'bé phím lương về nhận lương',
+    search_ascii: 'be phim luong ve payday money xone',
+  },
+  {
+    id: 'meo-xo-ca-phe',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Mèo Mướp Xô · Cà phê',
+    name_en: 'Mèo Mướp Xô',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'mèo mướp xô cà phê',
+    search_ascii: 'meo muop xo ca phe coffee xone',
+  },
+  {
+    id: 'meo-xo-pho',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Mèo Mướp Xô · Phở',
+    name_en: 'Mèo Mướp Xô',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'mèo mướp xô phở',
+    search_ascii: 'meo muop xo pho noodle xone',
+  },
+  {
+    id: 'meo-xo-tha-tim',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Mèo Mướp Xô · Thả tim',
+    name_en: 'Mèo Mướp Xô',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'mèo mướp xô thả tim yêu',
+    search_ascii: 'meo muop xo tha tim love xone',
+  },
+  {
+    id: 'meo-xo-tra-sua',
+    group_id: 'xone',
+    glyph: '',
+    supports_skin_tone: false,
+    name_vi: 'Mèo Mướp Xô · Trà sữa',
+    name_en: 'Mèo Mướp Xô',
+    shortcode: null,
+    kind: 'sticker',
+    search_vi: 'mèo mướp xô trà sữa',
+    search_ascii: 'meo muop xo tra sua boba xone',
+  },
 ];
 
 const OS_LABELS: Record<OsKind, string> = {
@@ -214,6 +311,7 @@ export class MemorySettingsBridge implements SettingsBridge {
   pickerHasTarget = true;
   pickerDismissCount = 0;
   insertedSymbols: { id: string; glyph: string; skinTone: number }[] = [];
+  insertedStickers: { id: string; animated: boolean }[] = [];
   private recentSymbols: RecentSymbolItem[] = [];
   private pickerListeners = new Set<(payload: { hasTarget: boolean }) => void>();
   public simulateLoadError = false;
@@ -241,6 +339,7 @@ export class MemorySettingsBridge implements SettingsBridge {
         esc_restore: true,
         remember_app_state: false,
         emoji_skin_tone: 0,
+        sticker_animated: true,
       },
       snippets: INITIAL_SNIPPETS.map((s) => ({ ...s })),
       shortcodes: INITIAL_SHORTCODES.map((sc) => ({ ...sc })),
@@ -672,6 +771,7 @@ export class MemorySettingsBridge implements SettingsBridge {
       groups: PICKER_GROUPS.map((g) => ({ ...g })),
       recent,
       skin_tone: tone,
+      sticker_animated: this.snapshot.config.sticker_animated,
       picker_shortcut: this.snapshot.config.picker_shortcut,
       has_target: this.pickerHasTarget,
       status: { ...this.snapshot.status },
@@ -708,8 +808,9 @@ export class MemorySettingsBridge implements SettingsBridge {
     const isAscii = /^[\x00-\x7f]*$/.test(clean);
     return DEV_SYMBOLS.filter((s) => {
       if (filterGroup && s.group_id !== filterGroup) return false;
+      if (!filterGroup && !clean && s.kind === 'sticker') return false;
       if (!clean) return true;
-      if (s.glyph === clean) return true;
+      if (s.glyph && s.glyph === clean) return true;
       if (s.shortcode === clean || s.shortcode?.startsWith(clean)) return true;
       return isAscii ? s.search_ascii.includes(clean) : s.search_vi.includes(clean);
     })
@@ -722,7 +823,49 @@ export class MemorySettingsBridge implements SettingsBridge {
         name_vi: s.name_vi,
         name_en: s.name_en,
         shortcode: s.shortcode,
+        kind: s.kind ?? 'symbol',
       }));
+  }
+
+  async getStickerAsset(stickerId: string, kind: 'webp' | 'gif'): Promise<string> {
+    if (!stickerId || stickerId.includes('/') || stickerId.includes('..')) {
+      throw new Error('Mã sticker không nằm trong danh mục hợp lệ.');
+    }
+    const label = stickerId.replace(/^be-phim-|^meo-xo-/, '');
+    const ring = kind === 'gif' ? '#047857' : '#187E3C';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><rect x="6" y="6" width="84" height="84" rx="20" fill="${ring}" fill-opacity="0.14" stroke="${ring}" stroke-width="3"/><text x="48" y="48" text-anchor="middle" dominant-baseline="central" font-family="sans-serif" font-size="12" fill="${ring}">${label}</text><text x="48" y="70" text-anchor="middle" font-family="sans-serif" font-size="9" fill="#64748b">${kind.toUpperCase()}</text></svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  }
+
+  async insertSticker(stickerId: string, animated: boolean): Promise<void> {
+    if (!this.snapshot.status.agent_running) {
+      throw new Error('XONE Type (tiến trình nền) chưa chạy — không thể dán sticker.');
+    }
+    if (this.snapshot.status.secure_input) {
+      throw new Error('Đang ở ô nhập liệu bảo mật (Secure Input), không thể dán.');
+    }
+    if (!this.pickerHasTarget) {
+      throw new Error('Ứng dụng đích đã đóng hoặc không còn nhận nhập liệu.');
+    }
+    const sticker = DEV_SYMBOLS.find((s) => s.id === stickerId && s.kind === 'sticker');
+    if (!sticker) {
+      throw new Error('Mã sticker không nằm trong danh mục hợp lệ.');
+    }
+    this.insertedStickers.push({ id: stickerId, animated });
+    this.snapshot = {
+      ...this.snapshot,
+      config: { ...this.snapshot.config, sticker_animated: animated },
+    };
+    this.emit();
+  }
+
+  async setStickerAnimated(animated: boolean): Promise<boolean> {
+    this.snapshot = {
+      ...this.snapshot,
+      config: { ...this.snapshot.config, sticker_animated: animated },
+    };
+    this.emit();
+    return animated;
   }
 
   async insertSymbol(symbolId: string, skinTone: number): Promise<void> {

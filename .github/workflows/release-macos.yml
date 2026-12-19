@@ -1,0 +1,103 @@
+name: Release macOS
+
+# Đẩy tag v* : dựng, ký, công chứng rồi tạo bản phát hành NHÁP (chủ dự án tự bấm công bố).
+# Chạy tay, hoặc PR có sửa phần đóng gói: dựng bản thử ký tạm, chỉ lưu thành artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/package_macos_app.sh
+      - scripts/release_macos.sh
+      - .github/workflows/release-macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Kiểm tag khớp phiên bản
+        if: github.event_name == 'push'
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "::error::Tag $GITHUB_REF_NAME khác phiên bản $version"; exit 1; }
+
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/settings/package-lock.json
+
+      - run: npm ci
+        working-directory: apps/settings
+
+      - name: Dựng bản thử (ký tạm)
+        if: github.event_name != 'push'
+        env:
+          XONE_SIGN_IDENTITY: '-'
+          XONE_BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/release_macos.sh
+
+      - name: Dựng, ký và công chứng
+        if: github.event_name == 'push'
+        env:
+          CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          XONE_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          for name in CERT_P12_BASE64 CERT_PASSWORD API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            [[ -n "${!name}" ]] || { echo "::error::Thiếu secret cho $name"; exit 1; }
+          done
+          umask 077
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          base64 --decode <<<"$CERT_P12_BASE64" > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
+          printf '%s\n' "$API_KEY_P8" > "$APPLE_API_KEY_PATH"
+          XONE_SIGN_IDENTITY="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
+          [[ -n "$XONE_SIGN_IDENTITY" ]] || { echo "::error::Tệp .p12 không có chứng chỉ Developer ID Application"; exit 1; }
+          export XONE_SIGN_IDENTITY
+          unset CERT_P12_BASE64 CERT_PASSWORD API_KEY_P8
+          ./scripts/release_macos.sh
+
+      - name: Xoá khoá tạm
+        if: always() && github.event_name == 'push'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XONE-Type-macOS
+          path: target/dist/*
+          if-no-files-found: error
+
+      - name: Tạo bản phát hành nháp
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" target/dist/* --draft --verify-tag --title "XONE Type ${GITHUB_REF_NAME#v}" --generate-notes

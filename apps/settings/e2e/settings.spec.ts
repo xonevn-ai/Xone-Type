@@ -104,5 +104,47 @@ test.describe('Bảng chọn emoji & ký hiệu × sáng/tối (macOS)', () => {
       const results = await new AxeBuilder({ page }).analyze();
       expect(results.violations).toEqual([]);
     });
+
+    test(`picker nhóm Xone (${theme}): 400x460, tab Xone sau Hay dùng, lưới 4 cột, 0 lỗi axe`, async ({
+      page,
+    }) => {
+      const externalRequests: string[] = [];
+      page.on('request', (req) => {
+        const url = req.url();
+        if (
+          !url.startsWith('http://127.0.0.1:4173/') &&
+          !url.startsWith('data:') &&
+          !url.startsWith('blob:')
+        ) {
+          externalRequests.push(url);
+        }
+      });
+
+      await page.setViewportSize({ width: 400, height: 460 });
+      await page.goto(`/?os=macos&theme=${theme}&view=picker`);
+      const tabs = page.getByRole('tab');
+      await expect(tabs.nth(0)).toHaveAccessibleName('Hay dùng');
+      await expect(tabs.nth(1)).toHaveAccessibleName('Xone');
+
+      await tabs.nth(1).click();
+      await expect(page.getByRole('group', { name: 'Danh sách sticker Xone' })).toBeVisible();
+      await expect(page.getByRole('radio', { name: 'Động' })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+
+      await page.getByRole('textbox', { name: 'Tìm emoji và ký hiệu' }).fill('het tien');
+      await expect(page.getByRole('button', { name: 'Bé Phím · Hết tiền' })).toBeVisible();
+
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+      expect(externalRequests).toEqual([]);
+
+      const results = await new AxeBuilder({ page }).analyze();
+      expect(results.violations).toEqual([]);
+    });
   }
 });
