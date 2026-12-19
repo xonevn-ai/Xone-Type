@@ -20,6 +20,8 @@ concurrency:
 
 jobs:
   build:
+    # Chưa nạp chứng thư thì đặt biến MACOS_RELEASE_ON_TAG khác "true": bản phát hành làm tay không bị chạy lại.
+    if: github.event_name != 'push' || vars.MACOS_RELEASE_ON_TAG == 'true'
     runs-on: macos-latest
     timeout-minutes: 90
     permissions:
