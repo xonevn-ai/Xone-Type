@@ -6,14 +6,27 @@
 //! Hỗ trợ:
 //! - Kiểu gõ: **Telex**, **VNI**
 //! - Quy tắc bỏ dấu: **Kiểu mới** (`oà`, `uý`) và **Kiểu cũ** (`òa`, `úy`)
-//! - Xử lý tự động cụm `ươ` (`uow`, `uo7`) và âm đầu `qu` / `gi`
-//! - Hoàn nguyên phím khi gõ lặp (ví dụ `aa` -> `â`, `aaa` -> `aa`)
-//! - Khôi phục chuỗi gốc (Restore raw keys) cho từ tiếng Anh / thuật ngữ
+//! - **Phonotactic Guard & English Auto-Restore:** Tự động nhận diện cụm phụ âm tiếng Anh
+//!   (`wh`, `str`, `fl`, `br`...) và từ điển tiếng Anh phổ thông (`software`, `browser`, `windows`...)
+//!   để không bỏ dấu nhầm.
+//! - **Macro / Gõ tắt (`MacroTable`):** Mở rộng từ viết tắt khi gõ khoảng trắng / dấu câu.
+//! - **Per-OS Shortcut & Per-App Policy:** Định nghĩa chuẩn cho macOS, Windows, Ubuntu Linux.
+//! - Hoàn nguyên phím khi gõ lặp (`aa` -> `â`, `aaa` -> `aa`) & phím `Esc` (`restore_raw`).
 //!
 //! © 2026 XONE Media (https://xone.vn) — MIT License.
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Hệ điều hành mục tiêu để ánh xạ bộ phím tắt mặc định không xung đột IDE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum OsPlatform {
+    MacOS,
+    Windows,
+    Linux,
+}
 
 /// Kiểu gõ tiếng Việt được hỗ trợ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +57,41 @@ pub enum Tone {
     DotBelow = 5, // Nặng
 }
 
+/// Bộ phím tắt mặc định theo từng hệ điều hành.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ShortcutProfile {
+    pub toggle_ime: String,
+    pub restore_raw: String,
+    pub temporary_bypass_hold: String,
+    pub open_settings: String,
+}
+
+impl ShortcutProfile {
+    pub fn default_for(os: OsPlatform) -> Self {
+        match os {
+            OsPlatform::MacOS => Self {
+                toggle_ime: "Ctrl+Space / Double-Shift".into(),
+                restore_raw: "Esc".into(),
+                temporary_bypass_hold: "RightOption".into(),
+                open_settings: "Cmd+Comma".into(),
+            },
+            OsPlatform::Windows => Self {
+                toggle_ime: "Ctrl+Shift / Alt+Z".into(),
+                restore_raw: "Esc".into(),
+                temporary_bypass_hold: "RightAlt".into(),
+                open_settings: "Ctrl+Comma".into(),
+            },
+            OsPlatform::Linux => Self {
+                toggle_ime: "Super+Space / Ctrl+Shift".into(),
+                restore_raw: "Esc".into(),
+                temporary_bypass_hold: "RightAlt".into(),
+                open_settings: "Ctrl+Comma".into(),
+            },
+        }
+    }
+}
+
 /// Cấu hình cho bộ xử lý âm tiết.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -51,6 +99,12 @@ pub struct EngineConfig {
     pub method: InputMethod,
     pub tone_style: ToneStyle,
     pub enabled: bool,
+    /// Tự động phát hiện và khôi phục từ tiếng Anh (âm vị học + từ điển).
+    pub auto_restore_english: bool,
+    /// Cho phép gõ tắt phụ âm đầu: `f -> ph`, `j -> gi`, `w -> qu`.
+    pub quick_consonant_start: bool,
+    /// Bật bộ gõ tắt (Macro / Snippets).
+    pub enable_macros: bool,
 }
 
 impl Default for EngineConfig {
@@ -59,7 +113,37 @@ impl Default for EngineConfig {
             method: InputMethod::Telex,
             tone_style: ToneStyle::Modern,
             enabled: true,
+            auto_restore_english: true,
+            quick_consonant_start: false,
+            enable_macros: true,
         }
+    }
+}
+
+/// Bảng gõ tắt (Macro / Snippet Dictionary).
+#[derive(Debug, Clone, Default)]
+pub struct MacroTable {
+    entries: HashMap<String, String>,
+}
+
+impl MacroTable {
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn insert(&mut self, trigger: impl Into<String>, expansion: impl Into<String>) {
+        self.entries
+            .insert(trigger.into().to_lowercase(), expansion.into());
+    }
+
+    pub fn remove(&mut self, trigger: &str) -> Option<String> {
+        self.entries.remove(&trigger.to_lowercase())
+    }
+
+    pub fn resolve(&self, word: &str) -> Option<&str> {
+        self.entries.get(&word.to_lowercase()).map(|s| s.as_str())
     }
 }
 
@@ -68,18 +152,492 @@ impl Default for EngineConfig {
 pub struct ProcessResult {
     /// Chuỗi tiếng Việt hiện tại của từ đang gõ.
     pub output: String,
-    /// Số ký tự cần xóa ngược (backspace) trước khi chèn `diff_text` (nếu dùng cơ chế replace).
+    /// Cho biết phím vừa gõ có làm biến đổi chuỗi trước đó hay không.
     pub is_transformed: bool,
 }
+
+/// Danh sách từ tiếng Anh phổ thông / lập trình hay bị biến dạng khi gõ Telex.
+const ENGLISH_BYPASS_WORDS: &[&str] = &[
+    "about",
+    "after",
+    "again",
+    "already",
+    "always",
+    "android",
+    "another",
+    "answer",
+    "apple",
+    "archive",
+    "around",
+    "author",
+    "backup",
+    "before",
+    "better",
+    "branch",
+    "browser",
+    "buffer",
+    "build",
+    "button",
+    "cancel",
+    "change",
+    "channel",
+    "check",
+    "chrome",
+    "class",
+    "clean",
+    "client",
+    "close",
+    "cloud",
+    "cluster",
+    "code",
+    "color",
+    "command",
+    "commit",
+    "common",
+    "compare",
+    "compile",
+    "config",
+    "confirm",
+    "connect",
+    "console",
+    "content",
+    "control",
+    "convert",
+    "copy",
+    "core",
+    "create",
+    "cursor",
+    "custom",
+    "dark",
+    "data",
+    "debug",
+    "default",
+    "delete",
+    "deploy",
+    "design",
+    "desktop",
+    "detail",
+    "device",
+    "dialog",
+    "docker",
+    "domain",
+    "double",
+    "download",
+    "draft",
+    "drive",
+    "editor",
+    "email",
+    "enable",
+    "engine",
+    "enter",
+    "error",
+    "event",
+    "export",
+    "extend",
+    "feature",
+    "field",
+    "file",
+    "filter",
+    "final",
+    "finder",
+    "finish",
+    "firefox",
+    "first",
+    "fix",
+    "focus",
+    "folder",
+    "follow",
+    "font",
+    "footer",
+    "format",
+    "frame",
+    "friend",
+    "from",
+    "front",
+    "full",
+    "function",
+    "github",
+    "global",
+    "google",
+    "group",
+    "guide",
+    "handle",
+    "header",
+    "height",
+    "hello",
+    "helper",
+    "hidden",
+    "history",
+    "home",
+    "host",
+    "hover",
+    "icon",
+    "image",
+    "import",
+    "index",
+    "input",
+    "insert",
+    "install",
+    "issue",
+    "item",
+    "just",
+    "kernel",
+    "keyboard",
+    "label",
+    "laptop",
+    "launch",
+    "layer",
+    "layout",
+    "learn",
+    "letter",
+    "level",
+    "library",
+    "license",
+    "light",
+    "limit",
+    "linux",
+    "list",
+    "local",
+    "login",
+    "logout",
+    "macos",
+    "macro",
+    "mail",
+    "main",
+    "major",
+    "manage",
+    "manual",
+    "master",
+    "match",
+    "media",
+    "memory",
+    "menu",
+    "merge",
+    "message",
+    "method",
+    "mobile",
+    "modal",
+    "model",
+    "module",
+    "monitor",
+    "mouse",
+    "music",
+    "name",
+    "native",
+    "network",
+    "never",
+    "next",
+    "node",
+    "normal",
+    "note",
+    "notice",
+    "number",
+    "object",
+    "office",
+    "online",
+    "open",
+    "option",
+    "order",
+    "other",
+    "output",
+    "owner",
+    "package",
+    "page",
+    "panel",
+    "paper",
+    "parent",
+    "parse",
+    "password",
+    "patch",
+    "path",
+    "pause",
+    "people",
+    "percent",
+    "perfect",
+    "perform",
+    "person",
+    "phone",
+    "photo",
+    "pixel",
+    "place",
+    "plain",
+    "plan",
+    "platform",
+    "play",
+    "player",
+    "plugin",
+    "point",
+    "policy",
+    "popup",
+    "port",
+    "portal",
+    "power",
+    "preview",
+    "price",
+    "print",
+    "private",
+    "process",
+    "product",
+    "profile",
+    "project",
+    "prompt",
+    "proper",
+    "public",
+    "publish",
+    "push",
+    "query",
+    "queue",
+    "quick",
+    "quit",
+    "quote",
+    "radio",
+    "random",
+    "range",
+    "react",
+    "read",
+    "ready",
+    "reason",
+    "record",
+    "reduce",
+    "refresh",
+    "region",
+    "release",
+    "reload",
+    "remote",
+    "remove",
+    "render",
+    "repair",
+    "repeat",
+    "replace",
+    "reply",
+    "report",
+    "request",
+    "require",
+    "reset",
+    "resolve",
+    "resource",
+    "response",
+    "restart",
+    "restore",
+    "result",
+    "return",
+    "review",
+    "right",
+    "route",
+    "router",
+    "rule",
+    "run",
+    "runner",
+    "rust",
+    "safari",
+    "safe",
+    "sample",
+    "save",
+    "scale",
+    "scan",
+    "scene",
+    "schedule",
+    "scheme",
+    "screen",
+    "script",
+    "scroll",
+    "search",
+    "second",
+    "secret",
+    "section",
+    "secure",
+    "select",
+    "send",
+    "server",
+    "service",
+    "session",
+    "setting",
+    "setup",
+    "share",
+    "sheet",
+    "shell",
+    "shift",
+    "short",
+    "should",
+    "show",
+    "side",
+    "sign",
+    "signal",
+    "simple",
+    "single",
+    "site",
+    "size",
+    "skill",
+    "slack",
+    "sleep",
+    "slide",
+    "small",
+    "smart",
+    "smooth",
+    "snapshot",
+    "snippet",
+    "social",
+    "socket",
+    "software",
+    "solid",
+    "solution",
+    "sound",
+    "source",
+    "space",
+    "spec",
+    "speed",
+    "split",
+    "spotlight",
+    "square",
+    "stack",
+    "stage",
+    "standard",
+    "start",
+    "state",
+    "static",
+    "status",
+    "step",
+    "stop",
+    "storage",
+    "store",
+    "story",
+    "stream",
+    "street",
+    "string",
+    "stroke",
+    "strong",
+    "struct",
+    "studio",
+    "style",
+    "submit",
+    "suffix",
+    "summary",
+    "support",
+    "surface",
+    "switch",
+    "symbol",
+    "sync",
+    "syntax",
+    "system",
+    "table",
+    "target",
+    "task",
+    "tauri",
+    "team",
+    "tech",
+    "template",
+    "terminal",
+    "test",
+    "text",
+    "thank",
+    "thanks",
+    "theme",
+    "there",
+    "these",
+    "thing",
+    "think",
+    "this",
+    "thread",
+    "three",
+    "through",
+    "time",
+    "timer",
+    "title",
+    "today",
+    "toggle",
+    "token",
+    "tool",
+    "toolbar",
+    "topic",
+    "total",
+    "touch",
+    "track",
+    "tray",
+    "tree",
+    "trend",
+    "trigger",
+    "true",
+    "trust",
+    "type",
+    "ubuntu",
+    "under",
+    "undo",
+    "unit",
+    "unless",
+    "unlike",
+    "unlock",
+    "until",
+    "update",
+    "upgrade",
+    "upload",
+    "user",
+    "using",
+    "valid",
+    "value",
+    "vector",
+    "verify",
+    "version",
+    "video",
+    "view",
+    "virtual",
+    "visual",
+    "voice",
+    "volume",
+    "vscode",
+    "wait",
+    "warning",
+    "watch",
+    "water",
+    "wayland",
+    "weather",
+    "website",
+    "week",
+    "weight",
+    "welcome",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "white",
+    "whole",
+    "widget",
+    "width",
+    "window",
+    "windows",
+    "without",
+    "word",
+    "work",
+    "worker",
+    "world",
+    "would",
+    "write",
+    "wrong",
+    "xcode",
+    "xone",
+    "year",
+    "yellow",
+    "your",
+    "zero",
+];
+
+/// Các cụm phụ âm đầu tiếng Anh không tồn tại trong tiếng Việt chuẩn.
+const ENGLISH_ONSET_CLUSTERS: &[&str] = &[
+    "wh", "bl", "br", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "sc", "sh", "sk", "sl",
+    "sm", "sn", "sp", "st", "sw", "tw", "wr",
+];
 
 /// Bộ xử lý bộ gõ tiếng Việt theo từng từ (word-level state machine).
 #[derive(Debug, Clone)]
 pub struct VietnameseEngine {
     config: EngineConfig,
+    macros: MacroTable,
     /// Chuỗi phím thô người dùng đã gõ cho từ hiện tại.
     raw_buffer: String,
     /// Chuỗi kết quả đã biến đổi hiện tại.
     composed: String,
+    /// Cờ khóa biến đổi cho từ hiện tại (khi phát hiện từ tiếng Anh / `wh`...).
+    bypass_current_word: bool,
 }
 
 impl Default for VietnameseEngine {
@@ -93,9 +651,16 @@ impl VietnameseEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             config,
+            macros: MacroTable::new(),
             raw_buffer: String::with_capacity(32),
             composed: String::with_capacity(32),
+            bypass_current_word: false,
         }
+    }
+
+    /// Truy cập bảng gõ tắt để thêm/xóa snippet.
+    pub fn macros_mut(&mut self) -> &mut MacroTable {
+        &mut self.macros
     }
 
     /// Cập nhật cấu hình engine.
@@ -112,6 +677,17 @@ impl VietnameseEngine {
     pub fn reset(&mut self) {
         self.raw_buffer.clear();
         self.composed.clear();
+        self.bypass_current_word = false;
+    }
+
+    /// Khôi phục ngay từ đang gõ về chuỗi phím thô tiếng Anh (thao tác phím `Esc`).
+    pub fn restore_raw(&mut self) -> ProcessResult {
+        self.bypass_current_word = true;
+        self.composed = self.raw_buffer.clone();
+        ProcessResult {
+            output: self.composed.clone(),
+            is_transformed: true,
+        }
     }
 
     /// Lấy chuỗi đang hiển thị hiện tại.
@@ -132,10 +708,9 @@ impl VietnameseEngine {
                 is_transformed: false,
             };
         }
-        // Xóa ký tự cuối trong composed (thay vì raw) để UX tự nhiên hơn
         self.composed.pop();
         if self.composed.is_empty() {
-            self.raw_buffer.clear();
+            self.reset();
         } else {
             self.raw_buffer.pop();
         }
@@ -156,16 +731,54 @@ impl VietnameseEngine {
             };
         }
 
-        // Nếu là ký tự ngắt từ (khoảng trắng, dấu câu) -> reset bộ đệm
+        // Nếu là ký tự ngắt từ (khoảng trắng, dấu câu) -> kiểm tra Macro & reset bộ đệm
         if !ch.is_alphanumeric() {
+            let expanded = if self.config.enable_macros {
+                self.macros
+                    .resolve(&self.composed)
+                    .or_else(|| self.macros.resolve(&self.raw_buffer))
+                    .map(|s| s.to_string())
+            } else {
+                None
+            };
             self.reset();
-            return ProcessResult {
-                output: ch.to_string(),
-                is_transformed: false,
+            return match expanded {
+                Some(text) => ProcessResult {
+                    output: format!("{}{}", text, ch),
+                    is_transformed: true,
+                },
+                None => ProcessResult {
+                    output: ch.to_string(),
+                    is_transformed: false,
+                },
             };
         }
 
         self.raw_buffer.push(ch);
+
+        // Kiểm tra từ điển & âm vị học tiếng Anh (Auto-Restore)
+        if self.config.auto_restore_english && !self.bypass_current_word {
+            let raw_lower = self.raw_buffer.to_ascii_lowercase();
+            if is_likely_english_word(&raw_lower) {
+                self.bypass_current_word = true;
+                let was_different =
+                    self.composed != self.raw_buffer[..self.raw_buffer.len() - ch.len_utf8()];
+                self.composed = self.raw_buffer.clone();
+                return ProcessResult {
+                    output: self.composed.clone(),
+                    is_transformed: was_different,
+                };
+            }
+        }
+
+        if self.bypass_current_word {
+            self.composed.push(ch);
+            return ProcessResult {
+                output: self.composed.clone(),
+                is_transformed: false,
+            };
+        }
+
         let prev = self.composed.clone();
         let next = self.apply_key(&self.composed, ch);
         let is_transformed = next != format!("{}{}", prev, ch);
@@ -177,12 +790,24 @@ impl VietnameseEngine {
         }
     }
 
-    /// Xử lý gõ một chuỗi phím liên tiếp (hữu ích cho kiểm thử hoặc paste/playground).
+    /// Xử lý gõ một chuỗi phím liên tiếp (hữu ích cho kiểm thử hoặc playground).
     pub fn process_str(&mut self, input: &str) -> String {
         self.reset();
         let mut out = String::new();
         for ch in input.chars() {
             if !ch.is_alphanumeric() {
+                if self.config.enable_macros {
+                    if let Some(expanded) = self
+                        .macros
+                        .resolve(&self.composed)
+                        .or_else(|| self.macros.resolve(&self.raw_buffer))
+                    {
+                        out.push_str(expanded);
+                        out.push(ch);
+                        self.reset();
+                        continue;
+                    }
+                }
                 out.push_str(&self.composed);
                 out.push(ch);
                 self.reset();
@@ -196,6 +821,35 @@ impl VietnameseEngine {
 
     fn apply_key(&self, current: &str, ch: char) -> String {
         let lower = ch.to_ascii_lowercase();
+
+        // Tốc ký phụ âm đầu (Quick Consonant Start)
+        if current.is_empty() && self.config.quick_consonant_start {
+            match lower {
+                'f' => {
+                    return if ch.is_uppercase() {
+                        "Ph".into()
+                    } else {
+                        "ph".into()
+                    }
+                }
+                'j' => {
+                    return if ch.is_uppercase() {
+                        "Gi".into()
+                    } else {
+                        "gi".into()
+                    }
+                }
+                'w' => {
+                    return if ch.is_uppercase() {
+                        "Qu".into()
+                    } else {
+                        "qu".into()
+                    }
+                }
+                _ => {}
+            }
+        }
+
         match self.config.method {
             InputMethod::Telex => self.apply_telex(current, ch, lower),
             InputMethod::Vni => self.apply_vni(current, ch, lower),
@@ -204,7 +858,7 @@ impl VietnameseEngine {
 
     fn apply_telex(&self, current: &str, ch: char, lower: char) -> String {
         if current.is_empty() {
-            // Telex cho phép gõ `w` đứng đầu thành `ư`
+            // Telex cho phép gõ `w` đứng đầu thành `ư` (sẽ tự hoàn nguyên nếu gõ tiếp `wh...`)
             if lower == 'w' {
                 return if ch.is_uppercase() {
                     "Ư".into()
@@ -294,6 +948,16 @@ impl VietnameseEngine {
         out.push(ch);
         out
     }
+}
+
+fn is_likely_english_word(raw_lower: &str) -> bool {
+    if ENGLISH_ONSET_CLUSTERS
+        .iter()
+        .any(|prefix| raw_lower.starts_with(prefix))
+    {
+        return true;
+    }
+    ENGLISH_BYPASS_WORDS.binary_search(&raw_lower).is_ok()
 }
 
 fn telex_tone(lower: char) -> Option<Tone> {
@@ -823,7 +1487,7 @@ mod tests {
         let mut modern = VietnameseEngine::new(EngineConfig {
             method: InputMethod::Telex,
             tone_style: ToneStyle::Modern,
-            enabled: true,
+            ..Default::default()
         });
         assert_eq!(modern.process_str("hoaf"), "hoà");
         assert_eq!(modern.process_str("thuys"), "thuý");
@@ -831,7 +1495,7 @@ mod tests {
         let mut traditional = VietnameseEngine::new(EngineConfig {
             method: InputMethod::Telex,
             tone_style: ToneStyle::Traditional,
-            enabled: true,
+            ..Default::default()
         });
         assert_eq!(traditional.process_str("hoaf"), "hòa");
         assert_eq!(traditional.process_str("thuys"), "thúy");
@@ -842,7 +1506,7 @@ mod tests {
         let mut engine = VietnameseEngine::new(EngineConfig {
             method: InputMethod::Vni,
             tone_style: ToneStyle::Modern,
-            enabled: true,
+            ..Default::default()
         });
         assert_eq!(
             engine.process_str("Tie6ng1 Vie6t5 d9a ne6n2 tang3"),
@@ -858,5 +1522,48 @@ mod tests {
         assert_eq!(engine.process_str("aaa"), "aa");
         assert_eq!(engine.process_str("dd"), "đ");
         assert_eq!(engine.process_str("ddd"), "dd");
+    }
+
+    #[test]
+    fn english_auto_restore_and_phonotactics() {
+        let mut engine = VietnameseEngine::default();
+        assert_eq!(
+            engine.process_str("what software browser windows"),
+            "what software browser windows"
+        );
+        assert_eq!(
+            engine.process_str("Tooi ddang dungf windows vaf vscode"),
+            "Tôi đang dùng windows và vscode"
+        );
+    }
+
+    #[test]
+    fn macro_expansion_works() {
+        let mut engine = VietnameseEngine::default();
+        engine
+            .macros_mut()
+            .insert("xone", "XONE Media (https://xone.vn)");
+        assert_eq!(engine.process_str("xone "), "XONE Media (https://xone.vn) ");
+    }
+
+    #[test]
+    fn esc_restore_raw_word() {
+        let mut engine = VietnameseEngine::default();
+        engine.push_char('t');
+        engine.push_char('e');
+        engine.push_char('s');
+        assert_eq!(engine.current_word(), "té");
+        let restored = engine.restore_raw();
+        assert_eq!(restored.output, "tes");
+    }
+
+    #[test]
+    fn shortcut_profiles_per_os() {
+        let mac = ShortcutProfile::default_for(OsPlatform::MacOS);
+        let win = ShortcutProfile::default_for(OsPlatform::Windows);
+        let lin = ShortcutProfile::default_for(OsPlatform::Linux);
+        assert!(mac.toggle_ime.contains("Double-Shift"));
+        assert!(win.toggle_ime.contains("Ctrl+Shift"));
+        assert!(lin.toggle_ime.contains("Super+Space"));
     }
 }
