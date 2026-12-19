@@ -40,8 +40,8 @@ use crate::keys::{classify_vk, KeyClass, ModState, VK_E, VK_PACKET, VK_PROBE};
 use crate::plan::{plan_replace_with, Step, Strategy, Stroke};
 use crate::stats::{CallbackStats, LatencyRing};
 use crate::sys::{
-    foreground_layout, foreground_window, process_name_of, send_steps, send_vk, to_unicode,
-    TextResult, Window,
+    focus_in_chromium_browser_ui, foreground_layout, foreground_window, process_name_of,
+    send_steps, send_vk, to_unicode, TextResult, Window,
 };
 use crate::{XONE_INJECT_TAG, XONE_PROBE_TAG};
 
@@ -77,7 +77,8 @@ struct Shared {
     probes_seen: AtomicU64,
     reinstalls: AtomicU64,
     fault_sleep_ms: AtomicU32,
-    /// Cách chèn hiện dùng (0 = xoá lùi rồi chèn, 1 = bỏ gợi ý trước).
+    /// Cách chèn: 0 = tự chọn (bỏ gợi ý trước khi tiêu điểm ở giao diện trình duyệt Chromium,
+    /// còn lại xoá lùi rồi chèn), 1 = luôn bỏ gợi ý trước, 2 = luôn xoá lùi rồi chèn.
     strategy: AtomicU32,
     /// Số lô đã đẩy vào hàng đợi mà luồng chèn chưa gửi xong.
     pending: AtomicUsize,
@@ -242,7 +243,12 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
                     extended: kb.flags & LLKHF_EXTENDED != 0,
                 })
             };
-            let strategy = if shared.strategy.load(Ordering::Relaxed) == 1 {
+            let delete_first = match shared.strategy.load(Ordering::Relaxed) {
+                1 => true,
+                2 => false,
+                _ => delete > 0 && focus_in_chromium_browser_ui(),
+            };
+            let strategy = if delete_first {
                 Strategy::DeleteSuggestionFirst
             } else {
                 Strategy::BackspaceThenInsert
@@ -546,13 +552,19 @@ impl WindowsHook {
         unsafe { PostThreadMessageW(self.thread_id, WM_XONE_REINSTALL, 0, 0) };
     }
 
-    /// Đặt cách chèn. Bản thử: một cách cho mọi ứng dụng; bản thật chọn theo ứng dụng và ô nhập.
-    pub fn set_strategy(&self, strategy: Strategy) {
+    /// Ép một cách chèn cho mọi ô (`None` = tự chọn theo ô đang có tiêu điểm, mặc định).
+    pub fn set_strategy(&self, strategy: Option<Strategy>) {
         let v = match strategy {
-            Strategy::BackspaceThenInsert => 0,
-            Strategy::DeleteSuggestionFirst => 1,
+            None => 0,
+            Some(Strategy::DeleteSuggestionFirst) => 1,
+            Some(Strategy::BackspaceThenInsert) => 2,
         };
         self.shared.strategy.store(v, Ordering::Relaxed);
+    }
+
+    /// Chạy `f` trên phiên gõ (đổi cấu hình, gõ tắt, trạng thái theo ứng dụng…).
+    pub fn with_session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> R {
+        f(&mut lock_session(&self.shared.session))
     }
 
     /// CHỈ ĐỂ THỬ: callback phím kế tiếp ngủ `ms` mili giây để đo Windows có gỡ hook không.

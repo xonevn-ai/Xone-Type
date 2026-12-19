@@ -11,6 +11,8 @@ pub mod plan;
 pub mod stats;
 
 #[cfg(windows)]
+pub mod compat;
+#[cfg(windows)]
 pub mod hook;
 #[cfg(windows)]
 pub mod sys;

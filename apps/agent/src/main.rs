@@ -1,6 +1,9 @@
 //! XONE Type Agent — Tiến trình nền menu bar (macOS / Windows).
 //! Trên Linux, bộ gõ dùng engine IBus (ADR-0003) nên không chạy tiến trình này.
 
+// Windows: bản phát hành chạy nền, không mở cửa sổ dòng lệnh.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn main() {
     println!("XONE Type trên Linux sử dụng engine IBus, không dùng xone-agent.");
@@ -62,24 +65,21 @@ mod desktop {
         tap::{MacOsTap, TapNotice},
     };
 
-    #[cfg(not(target_os = "macos"))]
-    use xone_os_macos::{MacOsTap, TapNotice};
+    #[cfg(target_os = "windows")]
+    use xone_os_windows::compat::{frontmost_app, TapNotice, WindowsTap as MacOsTap};
 
     use crate::icon::{build_tray_icon, TrayBadge};
 
+    /// Windows không cần quyền riêng để gắn hook bàn phím.
     #[cfg(not(target_os = "macos"))]
     fn is_accessibility_trusted() -> bool {
-        false
+        true
     }
     #[cfg(not(target_os = "macos"))]
     fn open_accessibility_settings() {}
     #[cfg(not(target_os = "macos"))]
     fn is_secure_input_enabled() -> bool {
         false
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn frontmost_app() -> Option<(String, i32)> {
-        None
     }
     #[cfg(not(target_os = "macos"))]
     fn bundle_app_pid(_bundle_id: &str) -> Option<i32> {
@@ -636,12 +636,19 @@ mod desktop {
             self.item_trad
                 .set_checked(self.cfg.tone_style == ToneStyle::Traditional);
 
+            #[cfg(target_os = "macos")]
             self.item_permission.set_text(if self.disabled_by_timeout {
                 "Bộ gõ đã tự gỡ do quá giờ liên tiếp — Bấm để bật lại"
             } else if trusted {
                 "Quyền Accessibility: Đã cấp"
             } else {
                 "Chưa có quyền Accessibility — Bấm để mở Cài đặt"
+            });
+            #[cfg(not(target_os = "macos"))]
+            self.item_permission.set_text(if self.tap.is_some() {
+                "Bộ gõ: Đang chạy"
+            } else {
+                "Bộ gõ: Không gắn được hook bàn phím"
             });
             self.item_secure.set_text(if secure {
                 "Secure Input: Đang bật (tạm dừng)"
@@ -1187,6 +1194,10 @@ mod desktop {
 
     pub fn run() {
         // Hai agent cùng chạy sẽ xử lý mỗi phím hai lần.
+        #[cfg(target_os = "windows")]
+        let Some(_single_instance) = xone_os_windows::compat::acquire_single_instance() else {
+            return;
+        };
         #[cfg(unix)]
         if xone_ipc::default_socket_path().is_ok_and(|p| xone_ipc::unix::get_status(&p).is_ok()) {
             eprintln!("XONE Type đang chạy.");

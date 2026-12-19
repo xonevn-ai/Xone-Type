@@ -5,7 +5,7 @@
 //! cargo run --release -p xone-os-windows --example w1 -- type  --focus <tiêu đề> --wpm W
 //!         (--text "<chuỗi Telex>" | --corpus <số từ>) [--runs R] [--readback select|excel]
 //!         [--prefocus ctrl-l]   (ô địa chỉ trình duyệt)
-//!         [--strategy delete-first]  (gửi Delete trước để bỏ gợi ý nội tuyến)
+//!         [--strategy delete-first|backspace]  (mặc định: tự chọn theo ô đang có tiêu điểm)
 //! cargo run --release -p xone-os-windows --example w1 -- slow  --focus <tiêu đề> --ms N
 //! cargo run --release -p xone-os-windows --example w1 -- lock  --focus <tiêu đề> [--manual]
 //!         (gõ câu thử → khoá máy (hoặc chờ người dùng khoá/cho ngủ) → mở khoá → gõ lại)
@@ -413,8 +413,10 @@ mod win {
 
         let reinstalls = Arc::new(AtomicU64::new(0));
         let hook = start_hook(Arc::clone(&reinstalls));
-        if arg(args, "--strategy").as_deref() == Some("delete-first") {
-            hook.set_strategy(Strategy::DeleteSuggestionFirst);
+        match arg(args, "--strategy").as_deref() {
+            Some("delete-first") => hook.set_strategy(Some(Strategy::DeleteSuggestionFirst)),
+            Some("backspace") => hook.set_strategy(Some(Strategy::BackspaceThenInsert)),
+            _ => {}
         }
         let hwnd = focus_window(&focus);
         let app_id = process_name_of(hwnd);

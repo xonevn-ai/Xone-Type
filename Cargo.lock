@@ -2742,6 +2742,7 @@ dependencies = [
  "xone-ime-core",
  "xone-ipc",
  "xone-os-macos",
+ "xone-os-windows",
  "xone-session",
  "xone-symbols",
 ]
