@@ -1,0 +1,381 @@
+//! Quản lý phiên gõ dùng chung cho mọi hệ điều hành (không gọi API OS).
+//!
+//! Kiểu chứa phím hoặc chuỗi đang gõ không triển khai `Debug`.
+
+use xone_ime_core::{Engine, EngineConfig, Key};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub cmd: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    Char(char),
+    Backspace,
+    Boundary(char),
+    Escape,
+    Navigation,
+    ShortcutModifiers,
+    FlagsChanged(Modifiers),
+    MouseDown,
+    FocusChanged { app_id: String },
+    SecureInputChanged(bool),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum SessionAction {
+    PassThrough,
+    Replace {
+        delete: u8,
+        insert: String,
+        consume: bool,
+    },
+    ToggledEnabled(bool),
+}
+
+const TERMINAL_OR_EDITOR_IDS: &[&str] = &[
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.Warp-Stable",
+    "io.alacritty",
+    "net.kovidgoyal.kitty",
+    "com.github.wez.wezterm",
+    "com.microsoft.VSCode",
+    "com.todesktop.230313mzl4w4u92",
+    "org.vim.MacVim",
+    "com.sublimetext.4",
+    "com.sublimetext.3",
+];
+
+pub fn is_terminal_or_editor(app_id: &str) -> bool {
+    if TERMINAL_OR_EDITOR_IDS.contains(&app_id) {
+        return true;
+    }
+    app_id.starts_with("com.jetbrains.")
+}
+
+pub fn is_boundary_char(ch: char) -> bool {
+    !ch.is_alphanumeric()
+}
+
+pub struct Session {
+    cfg: EngineConfig,
+    engine: Engine,
+    current_app: String,
+    secure_input: bool,
+    ctrl_shift_armed: bool,
+}
+
+impl Session {
+    pub fn new(cfg: EngineConfig) -> Self {
+        Self {
+            cfg,
+            engine: Engine::new(cfg),
+            current_app: String::new(),
+            secure_input: false,
+            ctrl_shift_armed: false,
+        }
+    }
+
+    pub fn config(&self) -> EngineConfig {
+        self.cfg
+    }
+
+    pub fn set_config(&mut self, cfg: EngineConfig) {
+        self.cfg = cfg;
+        self.ctrl_shift_armed = false;
+        self.engine.set_config(cfg);
+    }
+
+    pub fn is_secure_input(&self) -> bool {
+        self.secure_input
+    }
+
+    pub fn reset(&mut self) {
+        self.ctrl_shift_armed = false;
+        self.engine.reset();
+    }
+
+    pub fn handle(&mut self, event: SessionEvent) -> SessionAction {
+        match event {
+            SessionEvent::FlagsChanged(mods) => {
+                if mods.alt || mods.cmd {
+                    self.ctrl_shift_armed = false;
+                    return SessionAction::PassThrough;
+                }
+                if mods.ctrl && mods.shift {
+                    self.ctrl_shift_armed = true;
+                    return SessionAction::PassThrough;
+                }
+                if self.ctrl_shift_armed && !mods.ctrl && !mods.shift {
+                    self.ctrl_shift_armed = false;
+                    self.cfg.enabled = !self.cfg.enabled;
+                    self.engine.set_config(self.cfg);
+                    return SessionAction::ToggledEnabled(self.cfg.enabled);
+                }
+                SessionAction::PassThrough
+            }
+            SessionEvent::SecureInputChanged(active) => {
+                self.secure_input = active;
+                self.ctrl_shift_armed = false;
+                if active {
+                    self.engine.reset();
+                }
+                SessionAction::PassThrough
+            }
+            SessionEvent::FocusChanged { app_id } => {
+                self.ctrl_shift_armed = false;
+                self.current_app = app_id;
+                self.engine.reset();
+                SessionAction::PassThrough
+            }
+            SessionEvent::MouseDown
+            | SessionEvent::Navigation
+            | SessionEvent::ShortcutModifiers => {
+                self.ctrl_shift_armed = false;
+                self.engine.reset();
+                SessionAction::PassThrough
+            }
+            SessionEvent::Escape => {
+                self.ctrl_shift_armed = false;
+                if self.secure_input
+                    || !self.cfg.enabled
+                    || is_terminal_or_editor(&self.current_app)
+                {
+                    self.engine.reset();
+                    return SessionAction::PassThrough;
+                }
+                let ed = self.engine.press(Key::Restore);
+                if ed.consume {
+                    SessionAction::Replace {
+                        delete: ed.delete,
+                        insert: Zeroizing::new(ed.insert.to_string()).to_string(),
+                        consume: true,
+                    }
+                } else {
+                    self.engine.reset();
+                    SessionAction::PassThrough
+                }
+            }
+            SessionEvent::Backspace => {
+                self.ctrl_shift_armed = false;
+                if self.secure_input || !self.cfg.enabled {
+                    return SessionAction::PassThrough;
+                }
+                let ed = self.engine.press(Key::Backspace);
+                if ed.delete == 0 && ed.insert.is_empty() && !ed.consume {
+                    SessionAction::PassThrough
+                } else {
+                    SessionAction::Replace {
+                        delete: ed.delete,
+                        insert: ed.insert.to_string(),
+                        consume: ed.consume,
+                    }
+                }
+            }
+            SessionEvent::Boundary(ch) => {
+                self.ctrl_shift_armed = false;
+                if self.secure_input || !self.cfg.enabled {
+                    return SessionAction::PassThrough;
+                }
+                let ed = self.engine.press(Key::Boundary(ch));
+                if ed.delete == 0 && ed.insert.is_empty() && !ed.consume {
+                    SessionAction::PassThrough
+                } else {
+                    SessionAction::Replace {
+                        delete: ed.delete,
+                        insert: ed.insert.to_string(),
+                        consume: ed.consume,
+                    }
+                }
+            }
+            SessionEvent::Char(ch) => {
+                self.ctrl_shift_armed = false;
+                if self.secure_input || !self.cfg.enabled {
+                    return SessionAction::PassThrough;
+                }
+                let ed = self.engine.press(Key::Char(ch));
+                if ed.delete == 0 && ed.insert.is_empty() && !ed.consume {
+                    SessionAction::PassThrough
+                } else {
+                    SessionAction::Replace {
+                        delete: ed.delete,
+                        insert: ed.insert.to_string(),
+                        consume: ed.consume,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply_action(screen: &mut String, action: SessionAction, fallback_ch: Option<char>) {
+        match action {
+            SessionAction::PassThrough => {
+                if let Some(c) = fallback_ch {
+                    screen.push(c);
+                }
+            }
+            SessionAction::Replace {
+                delete,
+                insert,
+                consume,
+            } => {
+                for _ in 0..delete {
+                    screen.pop();
+                }
+                screen.push_str(&insert);
+                if !consume {
+                    if let Some(c) = fallback_ch {
+                        screen.push(c);
+                    }
+                }
+            }
+            SessionAction::ToggledEnabled(_) => {}
+        }
+    }
+
+    #[test]
+    fn boundary_fixes_word_and_passes_original_key() {
+        let mut s = Session::new(EngineConfig::default());
+        let mut screen = String::new();
+        for ch in ['r', 'u', 's', 't'] {
+            let act = s.handle(SessionEvent::Char(ch));
+            apply_action(&mut screen, act, Some(ch));
+        }
+        assert_eq!(screen, "rút");
+
+        // Chuyển sang "test " (tiếng Anh thắng lúc Boundary -> delete 2, insert "est", consume=false)
+        let mut s2 = Session::new(EngineConfig::default());
+        let mut scr2 = String::new();
+        for ch in ['t', 'e', 's', 't'] {
+            let act = s2.handle(SessionEvent::Char(ch));
+            apply_action(&mut scr2, act, Some(ch));
+        }
+        assert_eq!(scr2, "tét");
+        let act = s2.handle(SessionEvent::Boundary(' '));
+        assert!(matches!(
+            act,
+            SessionAction::Replace {
+                delete: 2,
+                consume: false,
+                ..
+            }
+        ));
+        apply_action(&mut scr2, act, Some(' '));
+        assert_eq!(scr2, "test ");
+    }
+
+    #[test]
+    fn ctrl_shift_press_and_release_toggles_only_when_clean() {
+        let mut s = Session::new(EngineConfig::default());
+        assert!(s.config().enabled);
+
+        // Nhấn Ctrl+Shift rồi thả -> tắt
+        s.handle(SessionEvent::FlagsChanged(Modifiers {
+            ctrl: true,
+            shift: false,
+            ..Default::default()
+        }));
+        s.handle(SessionEvent::FlagsChanged(Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        }));
+        let act = s.handle(SessionEvent::FlagsChanged(Modifiers::default()));
+        assert!(matches!(act, SessionAction::ToggledEnabled(false)));
+        assert!(!s.config().enabled);
+
+        // Nhấn Ctrl+Shift có phím 'a' xen giữa -> KHÔNG bật lại
+        s.handle(SessionEvent::FlagsChanged(Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        }));
+        s.handle(SessionEvent::Char('a'));
+        let act2 = s.handle(SessionEvent::FlagsChanged(Modifiers::default()));
+        assert!(matches!(act2, SessionAction::PassThrough));
+        assert!(!s.config().enabled);
+    }
+
+    #[test]
+    fn escape_behavior_in_normal_app_vs_terminal() {
+        // App thường: Esc hoàn nguyên khi đã biến đổi
+        let mut s = Session::new(EngineConfig::default());
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.TextEdit".into(),
+        });
+        for ch in ['v', 'i', 'e', 'e', 't', 'j'] {
+            s.handle(SessionEvent::Char(ch));
+        }
+        let act = s.handle(SessionEvent::Escape);
+        assert!(matches!(act, SessionAction::Replace { consume: true, .. }));
+
+        // Esc khi từ chưa biến đổi -> PassThrough
+        s.handle(SessionEvent::Boundary(' '));
+        for ch in ['b', 'a', 'n'] {
+            s.handle(SessionEvent::Char(ch));
+        }
+        let act2 = s.handle(SessionEvent::Escape);
+        assert!(matches!(act2, SessionAction::PassThrough));
+
+        // Terminal / VS Code: Esc luôn PassThrough và xoá bộ đệm
+        for app in [
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.microsoft.VSCode",
+            "com.jetbrains.intellij",
+        ] {
+            s.handle(SessionEvent::FocusChanged { app_id: app.into() });
+            for ch in ['v', 'i', 'e', 'e', 't', 'j'] {
+                s.handle(SessionEvent::Char(ch));
+            }
+            let act_term = s.handle(SessionEvent::Escape);
+            assert!(matches!(act_term, SessionAction::PassThrough), "{app}");
+        }
+    }
+
+    #[test]
+    fn navigation_mouse_shortcut_and_secure_input_clear_buffer() {
+        let mut s = Session::new(EngineConfig::default());
+        for ev in [
+            SessionEvent::Navigation,
+            SessionEvent::MouseDown,
+            SessionEvent::ShortcutModifiers,
+            SessionEvent::FocusChanged {
+                app_id: "com.apple.Notes".into(),
+            },
+        ] {
+            s.handle(SessionEvent::Char('v'));
+            s.handle(SessionEvent::Char('i'));
+            assert!(matches!(s.handle(ev), SessionAction::PassThrough));
+            // Sau khi reset, gõ 'e' không biến thành gì
+            assert!(matches!(
+                s.handle(SessionEvent::Char('e')),
+                SessionAction::PassThrough
+            ));
+        }
+
+        s.handle(SessionEvent::SecureInputChanged(true));
+        assert!(s.is_secure_input());
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
+        s.handle(SessionEvent::SecureInputChanged(false));
+        assert!(!s.is_secure_input());
+    }
+}

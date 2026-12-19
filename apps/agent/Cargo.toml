@@ -1,0 +1,14 @@
+[package]
+name = "xone-agent"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tiến trình nền XONE Type (menu bar V/E và bộ gõ hệ thống)"
+
+[dependencies]
+xone-ime-core = { path = "../../crates/xone-ime-core" }
+xone-session = { path = "../../crates/xone-session" }
+xone-os-macos = { path = "../../crates/xone-os-macos" }
+tray-icon = "0.19"
+winit = "0.30"
