@@ -125,6 +125,18 @@ export class TauriSettingsBridge implements SettingsBridge {
     return invoke<void>('insert_symbol', { symbolId, skinTone });
   }
 
+  getStickerAsset(stickerId: string, kind: 'webp' | 'gif'): Promise<string> {
+    return invoke<string>('get_sticker_asset', { stickerId, kind });
+  }
+
+  insertSticker(stickerId: string, animated: boolean): Promise<void> {
+    return invoke<void>('insert_sticker', { stickerId, animated });
+  }
+
+  setStickerAnimated(animated: boolean): Promise<boolean> {
+    return invoke<boolean>('set_sticker_animated', { animated });
+  }
+
   dismissPicker(): Promise<void> {
     return invoke<void>('dismiss_picker');
   }

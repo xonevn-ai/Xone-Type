@@ -53,6 +53,7 @@ pub struct EngineConfigDto {
     pub esc_restore: bool,
     pub remember_app_state: bool,
     pub emoji_skin_tone: u8,
+    pub sticker_animated: bool,
 }
 
 impl From<&AppConfig> for EngineConfigDto {
@@ -72,6 +73,7 @@ impl From<&AppConfig> for EngineConfigDto {
             esc_restore: cfg.esc_restore,
             remember_app_state: cfg.remember_app_state,
             emoji_skin_tone: cfg.emoji_skin_tone.min(5),
+            sticker_animated: cfg.sticker_animated,
         }
     }
 }
@@ -92,6 +94,7 @@ pub struct ConfigPatchDto {
     pub esc_restore: Option<bool>,
     pub remember_app_state: Option<bool>,
     pub emoji_skin_tone: Option<u8>,
+    pub sticker_animated: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -199,6 +202,7 @@ pub struct SymbolItemDto {
     pub name_vi: String,
     pub name_en: String,
     pub shortcode: Option<String>,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -216,6 +220,7 @@ pub struct PickerStateDto {
     pub groups: Vec<SymbolGroupDto>,
     pub recent: Vec<RecentSymbolDto>,
     pub skin_tone: u8,
+    pub sticker_animated: bool,
     pub picker_shortcut: PickerShortcut,
     pub has_target: bool,
     pub status: RuntimeStatusDto,
@@ -460,6 +465,9 @@ fn apply_config_patch(cfg: &mut AppConfig, patch: ConfigPatchDto) -> EngineConfi
     }
     if let Some(v) = patch.emoji_skin_tone {
         cfg.emoji_skin_tone = v.min(5);
+    }
+    if let Some(v) = patch.sticker_animated {
+        cfg.sticker_animated = v;
     }
     EngineConfigDto::from(&*cfg)
 }
@@ -1001,10 +1009,79 @@ fn build_picker_state_with_paths(
         groups,
         recent,
         skin_tone,
+        sticker_animated: cfg.sticker_animated,
         picker_shortcut: cfg.picker_shortcut,
         has_target,
         status: snap.status,
     })
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 {
+            chunk[1] as usize
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            chunk[2] as usize
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) & 0x3f] as char);
+        out.push(TABLE[(triple >> 12) & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn resolve_stickers_dir() -> Result<std::path::PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(macos_dir) = exe.parent() {
+            // Helper nằm trong `XONE Type.app/Contents/Helpers/XONE Type Settings.app/Contents/MacOS/`
+            let main_bundle_stickers = macos_dir.join("../../../Resources/stickers");
+            if main_bundle_stickers.is_dir() {
+                return Ok(main_bundle_stickers);
+            }
+            let local_stickers = macos_dir.join("../Resources/stickers");
+            if local_stickers.is_dir() {
+                return Ok(local_stickers);
+            }
+        }
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/stickers/xone");
+    if dev.is_dir() {
+        return Ok(dev);
+    }
+    Err("Không tìm thấy thư mục tài nguyên sticker XONE.".to_string())
+}
+
+fn read_sticker_data_url(sticker_id: &str, kind: &str) -> Result<String, String> {
+    if xone_symbols::validate_sticker_id(sticker_id).is_none() {
+        return Err("Mã sticker không nằm trong danh mục hợp lệ.".to_string());
+    }
+    let (ext, mime) = match kind {
+        "webp" => ("webp", "image/webp"),
+        "gif" => ("gif", "image/gif"),
+        _ => return Err("Định dạng sticker xem trước không hợp lệ.".to_string()),
+    };
+    let path = resolve_stickers_dir()?.join(format!("{sticker_id}.{ext}"));
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("Không đọc được tài nguyên sticker {sticker_id}: {e}"))?;
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
 }
 
 #[tauri::command]
@@ -1043,6 +1120,7 @@ fn search_symbols(
                     name_vi: sym.name_vi.to_string(),
                     name_en: sym.name_en.to_string(),
                     shortcode: sym.shortcode.map(str::to_string),
+                    kind: "symbol".to_string(),
                 })
             })
             .take(capped_limit)
@@ -1050,14 +1128,46 @@ fn search_symbols(
         return Ok(items);
     }
 
+    if group_id.as_deref() == Some("xone") {
+        return Ok(xone_symbols::search_stickers(&query, capped_limit)
+            .into_iter()
+            .map(|st| SymbolItemDto {
+                id: st.id.to_string(),
+                group_id: st.group_id.to_string(),
+                glyph: String::new(),
+                supports_skin_tone: false,
+                name_vi: st.name_vi.to_string(),
+                name_en: st.pack_name_vi.to_string(),
+                shortcode: None,
+                kind: "sticker".to_string(),
+            })
+            .collect());
+    }
+
     let filter_group = match group_id.as_deref() {
         Some("recent") | Some("all") | None => None,
         Some(other) => Some(other),
     };
+
+    let mut out: Vec<SymbolItemDto> = Vec::new();
+    if !query.trim().is_empty() && filter_group.is_none() {
+        for st in xone_symbols::search_stickers(&query, 28) {
+            out.push(SymbolItemDto {
+                id: st.id.to_string(),
+                group_id: st.group_id.to_string(),
+                glyph: String::new(),
+                supports_skin_tone: false,
+                name_vi: st.name_vi.to_string(),
+                name_en: st.pack_name_vi.to_string(),
+                shortcode: None,
+                kind: "sticker".to_string(),
+            });
+        }
+    }
+
     let hits = xone_symbols::search(&query, filter_group, capped_limit);
-    Ok(hits
-        .into_iter()
-        .map(|sym| SymbolItemDto {
+    out.extend(hits.into_iter().map(|sym| {
+        SymbolItemDto {
             id: sym.id.to_string(),
             group_id: sym.group_id.to_string(),
             glyph: sym
@@ -1068,8 +1178,51 @@ fn search_symbols(
             name_vi: sym.name_vi.to_string(),
             name_en: sym.name_en.to_string(),
             shortcode: sym.shortcode.map(str::to_string),
-        })
-        .collect())
+            kind: "symbol".to_string(),
+        }
+    }));
+    Ok(out)
+}
+
+#[tauri::command]
+fn get_sticker_asset(sticker_id: String, kind: String) -> Result<String, String> {
+    read_sticker_data_url(&sticker_id, &kind)
+}
+
+#[tauri::command]
+fn insert_sticker(app: AppHandle, sticker_id: String, animated: bool) -> Result<(), String> {
+    if xone_symbols::validate_sticker_id(&sticker_id).is_none() {
+        return Err("Mã sticker không nằm trong danh mục hợp lệ.".to_string());
+    }
+    let (cfg_path, sock_path) = default_paths()?;
+    hide_picker_window(&app);
+
+    #[cfg(unix)]
+    if let Err(err) = xone_ipc::unix::insert_sticker(&sock_path, &sticker_id, animated) {
+        show_picker_window(&app, true);
+        return Err(err.to_string());
+    }
+    #[cfg(not(unix))]
+    let _ = (&sock_path, animated);
+
+    let _ = xone_config::update_at(&cfg_path, |cfg| {
+        cfg.sticker_animated = animated;
+        Ok(())
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_sticker_animated(app: AppHandle, animated: bool) -> Result<bool, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    xone_config::update_at(&cfg_path, |cfg| {
+        cfg.sticker_animated = animated;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    Ok(animated)
 }
 
 #[tauri::command]
@@ -1390,9 +1543,12 @@ pub fn run() {
             open_picker,
             get_picker_state,
             search_symbols,
+            get_sticker_asset,
             insert_symbol,
+            insert_sticker,
             dismiss_picker,
             set_skin_tone,
+            set_sticker_animated,
             clear_recent_symbols,
             reload_from_agent,
             open_external_link,
@@ -1515,6 +1671,10 @@ mod tests {
         let json = serde_json::to_value(&dto).unwrap();
         assert!(json.get("skin_tone").is_some(), "missing skin_tone: {json}");
         assert!(
+            json.get("sticker_animated").is_some(),
+            "missing sticker_animated: {json}"
+        );
+        assert!(
             json.get("picker_shortcut").is_some(),
             "missing picker_shortcut: {json}"
         );
@@ -1523,5 +1683,30 @@ mod tests {
             "missing has_target: {json}"
         );
         assert!(json.get("skinTone").is_none());
+    }
+
+    #[test]
+    fn get_sticker_asset_rejects_traversal_and_reads_webp_gif() {
+        assert!(read_sticker_data_url("../secret", "webp").is_err());
+        assert!(read_sticker_data_url("be-phim/cam-on", "webp").is_err());
+        assert!(read_sticker_data_url("unknown", "webp").is_err());
+        assert!(read_sticker_data_url("be-phim-cam-on", "png").is_err());
+
+        let webp = read_sticker_data_url("be-phim-cam-on", "webp").unwrap();
+        assert!(webp.starts_with("data:image/webp;base64,"));
+        let gif = read_sticker_data_url("be-phim-cam-on", "gif").unwrap();
+        assert!(gif.starts_with("data:image/gif;base64,"));
+    }
+
+    #[test]
+    fn search_symbols_finds_xone_stickers_and_lists_all_28() {
+        let all_xone = search_symbols(String::new(), Some("xone".into()), 0, 100).unwrap();
+        assert_eq!(all_xone.len(), 28);
+        assert!(all_xone.iter().all(|s| s.kind == "sticker"));
+
+        let hits = search_symbols("het tien".into(), None, 0, 50).unwrap();
+        assert!(hits
+            .iter()
+            .any(|s| s.id == "be-phim-het-tien" && s.kind == "sticker"));
     }
 }

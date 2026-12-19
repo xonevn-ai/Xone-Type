@@ -1,10 +1,10 @@
 import logoUrl from './xone-logo.svg';
 
 interface XoneLogoProps {
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
 }
 
-const PIXELS = { sm: 24, md: 28, lg: 48 } as const;
+const PIXELS = { xs: 16, sm: 24, md: 28, lg: 48 } as const;
 
 /** Logo chuẩn của Xone trên nền trắng. Không vẽ lại, không đổi màu. */
 export function XoneLogo({ size = 'md' }: XoneLogoProps) {
