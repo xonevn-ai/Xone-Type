@@ -29,15 +29,15 @@ docs/adr/
 
 ## Lộ trình
 
+Thứ tự phát triển: **macOS xong hẳn (agent, Cài đặt, `.dmg`) → Windows → Ubuntu**. Spike của mỗi OS làm ở đầu phần OS đó.
+
 | Mốc | Nội dung | Xong khi |
 |:---|:---|:---|
 | 0 | Lõi v2 | đạt 5 điều kiện của ADR-0001 |
-| 1 | Spike ba OS | đạt bảng spike của ADR-0002 |
-| 2 | macOS alpha: agent, menu bar, file cấu hình | dùng hằng ngày được |
-| 3 | Windows alpha | như trên |
-| 4 | Ubuntu: engine IBus và `.deb` | cài mới trên 24.04 là gõ được |
-| 5 | Cửa sổ Cài đặt, IPC, nhập bảng gõ tắt | dùng chung ba OS |
-| 6 | Ký số và phát hành 1.0 | cài không bị cảnh báo chặn |
+| 1 (macOS) | M1: spike `CGEventTap`, agent, menu bar, `.app`; M2: tinh chỉnh ứng dụng thực tế; M3: cửa sổ Cài đặt, IPC, `.dmg` ký số | dùng hằng ngày trên macOS, cài từ `.dmg` không bị chặn |
+| 2 (Windows) | Spike `WH_KEYBOARD_LL` + `uiAccess`, agent, tray, Cài đặt, `.msi` ký số | dùng hằng ngày trên Windows |
+| 3 (Ubuntu) | Spike IBus GNOME 24.04, engine IBus, Cài đặt, `.deb` | cài mới trên Ubuntu 24.04 là gõ được |
+| 4 | Phát hành 1.0 | đủ 3 OS ổn định |
 | Sau 1.0 | Fcitx5, TSF | theo nhu cầu thật |
 
 ## CI/CD
