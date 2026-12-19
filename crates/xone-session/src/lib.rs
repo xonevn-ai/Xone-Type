@@ -2,8 +2,38 @@
 //!
 //! Kiểu chứa phím hoặc chuỗi đang gõ không triển khai `Debug`.
 
-use xone_ime_core::{Engine, EngineConfig, Key};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use xone_ime_core::{Engine, EngineConfig, Key, Winner};
 use zeroize::Zeroizing;
+
+const DOUBLE_SHIFT_WINDOW: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToggleShortcut {
+    #[default]
+    CtrlShift,
+    DoubleShift,
+    Disabled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SessionOptions {
+    pub toggle_shortcut: ToggleShortcut,
+    pub esc_restore: bool,
+    pub remember_app_state: bool,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            toggle_shortcut: ToggleShortcut::CtrlShift,
+            esc_restore: true,
+            remember_app_state: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {
@@ -72,11 +102,15 @@ pub fn is_boundary_char(ch: char) -> bool {
 
 pub struct Session {
     cfg: EngineConfig,
+    options: SessionOptions,
     engine: Engine,
     current_app: String,
+    app_states: HashMap<String, bool>,
     secure_input: bool,
     external_ime: bool,
     ctrl_shift_armed: bool,
+    shift_tap_armed: bool,
+    last_shift_tap: Option<Instant>,
     cleared_by_shortcut_or_mouse: bool,
 }
 
@@ -84,11 +118,15 @@ impl Session {
     pub fn new(cfg: EngineConfig) -> Self {
         Self {
             cfg,
+            options: SessionOptions::default(),
             engine: Engine::new(cfg),
             current_app: String::new(),
+            app_states: HashMap::new(),
             secure_input: false,
             external_ime: false,
             ctrl_shift_armed: false,
+            shift_tap_armed: false,
+            last_shift_tap: None,
             cleared_by_shortcut_or_mouse: false,
         }
     }
@@ -100,8 +138,33 @@ impl Session {
     pub fn set_config(&mut self, cfg: EngineConfig) {
         self.cfg = cfg;
         self.ctrl_shift_armed = false;
+        self.shift_tap_armed = false;
+        self.last_shift_tap = None;
         self.cleared_by_shortcut_or_mouse = false;
         self.engine.set_config(cfg);
+    }
+
+    pub fn set_options(&mut self, options: SessionOptions) {
+        self.options = options;
+        self.ctrl_shift_armed = false;
+        self.shift_tap_armed = false;
+        self.last_shift_tap = None;
+    }
+
+    pub fn replace_word_overrides<I, S>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = (S, Winner)>,
+        S: AsRef<str>,
+    {
+        self.engine.replace_word_overrides(items);
+    }
+
+    pub fn replace_app_states(&mut self, app_states: HashMap<String, bool>) {
+        self.app_states = app_states;
+    }
+
+    pub fn current_app(&self) -> &str {
+        &self.current_app
     }
 
     pub fn add_macro(&mut self, trigger: &str, expansion: &str) {
@@ -127,26 +190,68 @@ impl Session {
 
     pub fn reset(&mut self) {
         self.ctrl_shift_armed = false;
+        self.shift_tap_armed = false;
+        self.last_shift_tap = None;
         self.cleared_by_shortcut_or_mouse = false;
         self.engine.reset();
     }
 
     pub fn handle(&mut self, event: SessionEvent) -> SessionAction {
+        self.handle_at(event, Instant::now())
+    }
+
+    pub fn handle_at(&mut self, event: SessionEvent, now: Instant) -> SessionAction {
+        if !matches!(event, SessionEvent::FlagsChanged(_)) {
+            self.shift_tap_armed = false;
+            self.last_shift_tap = None;
+        }
+
         match event {
             SessionEvent::FlagsChanged(mods) => {
-                if mods.alt || mods.cmd {
-                    self.ctrl_shift_armed = false;
-                    return SessionAction::PassThrough;
-                }
-                if mods.ctrl && mods.shift {
-                    self.ctrl_shift_armed = true;
-                    return SessionAction::PassThrough;
-                }
-                if self.ctrl_shift_armed && !mods.ctrl && !mods.shift {
-                    self.ctrl_shift_armed = false;
-                    self.cfg.enabled = !self.cfg.enabled;
-                    self.engine.set_config(self.cfg);
-                    return SessionAction::ToggledEnabled(self.cfg.enabled);
+                match self.options.toggle_shortcut {
+                    ToggleShortcut::CtrlShift => {
+                        self.shift_tap_armed = false;
+                        self.last_shift_tap = None;
+                        if mods.alt || mods.cmd {
+                            self.ctrl_shift_armed = false;
+                            return SessionAction::PassThrough;
+                        }
+                        if mods.ctrl && mods.shift {
+                            self.ctrl_shift_armed = true;
+                            return SessionAction::PassThrough;
+                        }
+                        if self.ctrl_shift_armed && !mods.ctrl && !mods.shift {
+                            self.ctrl_shift_armed = false;
+                            return self.toggle_enabled();
+                        }
+                    }
+                    ToggleShortcut::DoubleShift => {
+                        self.ctrl_shift_armed = false;
+                        if mods.ctrl || mods.alt || mods.cmd {
+                            self.shift_tap_armed = false;
+                            self.last_shift_tap = None;
+                            return SessionAction::PassThrough;
+                        }
+                        if mods.shift {
+                            self.shift_tap_armed = true;
+                            return SessionAction::PassThrough;
+                        }
+                        if self.shift_tap_armed && !mods.shift {
+                            self.shift_tap_armed = false;
+                            if let Some(prev) = self.last_shift_tap {
+                                if now.saturating_duration_since(prev) <= DOUBLE_SHIFT_WINDOW {
+                                    self.last_shift_tap = None;
+                                    return self.toggle_enabled();
+                                }
+                            }
+                            self.last_shift_tap = Some(now);
+                        }
+                    }
+                    ToggleShortcut::Disabled => {
+                        self.ctrl_shift_armed = false;
+                        self.shift_tap_armed = false;
+                        self.last_shift_tap = None;
+                    }
                 }
                 SessionAction::PassThrough
             }
@@ -170,7 +275,18 @@ impl Session {
                 self.ctrl_shift_armed = false;
                 let keep_new_word = self.cleared_by_shortcut_or_mouse;
                 self.cleared_by_shortcut_or_mouse = false;
-                self.current_app = app_id;
+                self.current_app = app_id.clone();
+
+                if self.options.remember_app_state {
+                    if let Some(&saved_enabled) = self.app_states.get(&app_id) {
+                        if saved_enabled != self.cfg.enabled {
+                            self.cfg.enabled = saved_enabled;
+                            self.engine.set_config(self.cfg);
+                            return SessionAction::ToggledEnabled(saved_enabled);
+                        }
+                    }
+                }
+
                 if !keep_new_word {
                     self.engine.reset();
                 }
@@ -190,7 +306,8 @@ impl Session {
             }
             SessionEvent::Escape => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input
+                if !self.options.esc_restore
+                    || self.secure_input
                     || self.external_ime
                     || !self.cfg.enabled
                     || is_terminal_or_editor(&self.current_app)
@@ -259,6 +376,16 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn toggle_enabled(&mut self) -> SessionAction {
+        self.cfg.enabled = !self.cfg.enabled;
+        self.engine.set_config(self.cfg);
+        if self.options.remember_app_state && !self.current_app.is_empty() {
+            self.app_states
+                .insert(self.current_app.clone(), self.cfg.enabled);
+        }
+        SessionAction::ToggledEnabled(self.cfg.enabled)
     }
 }
 
@@ -618,5 +745,157 @@ mod tests {
         // Tắt / xoá
         s.replace_macros(Vec::<(String, String)>::new());
         assert_eq!(type_word(&mut s, "xone"), "xone ");
+    }
+
+    #[test]
+    fn double_shift_toggles_only_without_intervening_keys() {
+        let mut s = Session::new(EngineConfig::default());
+        s.set_options(SessionOptions {
+            toggle_shortcut: ToggleShortcut::DoubleShift,
+            esc_restore: true,
+            remember_app_state: false,
+        });
+
+        let shift_down = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let none = Modifiers::default();
+        let t0 = Instant::now();
+
+        // Gõ chữ hoa Shift+A rồi Shift+B không được kích hoạt
+        s.handle_at(SessionEvent::FlagsChanged(shift_down), t0);
+        s.handle_at(SessionEvent::Char('A'), t0 + Duration::from_millis(20));
+        s.handle_at(
+            SessionEvent::FlagsChanged(none),
+            t0 + Duration::from_millis(40),
+        );
+        s.handle_at(
+            SessionEvent::FlagsChanged(shift_down),
+            t0 + Duration::from_millis(60),
+        );
+        s.handle_at(SessionEvent::Char('B'), t0 + Duration::from_millis(80));
+        let act = s.handle_at(
+            SessionEvent::FlagsChanged(none),
+            t0 + Duration::from_millis(100),
+        );
+        assert!(matches!(act, SessionAction::PassThrough));
+        assert!(s.config().enabled);
+
+        // Nhấn đúp Shift sạch trong 400ms -> đảo V -> E
+        let t1 = t0 + Duration::from_millis(500);
+        assert!(matches!(
+            s.handle_at(SessionEvent::FlagsChanged(shift_down), t1),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle_at(
+                SessionEvent::FlagsChanged(none),
+                t1 + Duration::from_millis(40)
+            ),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle_at(
+                SessionEvent::FlagsChanged(shift_down),
+                t1 + Duration::from_millis(120)
+            ),
+            SessionAction::PassThrough
+        ));
+        let toggled = s.handle_at(
+            SessionEvent::FlagsChanged(none),
+            t1 + Duration::from_millis(160),
+        );
+        assert!(matches!(toggled, SessionAction::ToggledEnabled(false)));
+        assert!(!s.config().enabled);
+    }
+
+    #[test]
+    fn shortcut_disabled_never_toggles() {
+        let mut s = Session::new(EngineConfig::default());
+        s.set_options(SessionOptions {
+            toggle_shortcut: ToggleShortcut::Disabled,
+            esc_restore: true,
+            remember_app_state: false,
+        });
+        let cs = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        s.handle(SessionEvent::FlagsChanged(cs));
+        assert!(matches!(
+            s.handle(SessionEvent::FlagsChanged(Modifiers::default())),
+            SessionAction::PassThrough
+        ));
+        assert!(s.config().enabled);
+    }
+
+    #[test]
+    fn esc_restore_off_passes_escape_through() {
+        let mut s = Session::new(EngineConfig::default());
+        s.set_options(SessionOptions {
+            toggle_shortcut: ToggleShortcut::CtrlShift,
+            esc_restore: false,
+            remember_app_state: false,
+        });
+        for ch in ['v', 'i', 'e', 'e', 't', 'j'] {
+            s.handle(SessionEvent::Char(ch));
+        }
+        assert!(matches!(
+            s.handle(SessionEvent::Escape),
+            SessionAction::PassThrough
+        ));
+    }
+
+    #[test]
+    fn word_exceptions_preserve_raw_when_enabled_and_revert_when_removed() {
+        let mut s = Session::new(EngineConfig::default());
+        let type_word = |sess: &mut Session, w: &str| -> String {
+            let mut screen = String::new();
+            for ch in w.chars() {
+                let act = sess.handle(SessionEvent::Char(ch));
+                apply_action(&mut screen, act, Some(ch));
+            }
+            let act = sess.handle(SessionEvent::Boundary(' '));
+            apply_action(&mut screen, act, Some(' '));
+            screen
+        };
+
+        s.replace_word_overrides([("khas", Winner::English)]);
+        assert_eq!(type_word(&mut s, "khas"), "khas ");
+
+        s.replace_word_overrides(Vec::<(String, Winner)>::new());
+        assert_eq!(type_word(&mut s, "khas"), "khá ");
+    }
+
+    #[test]
+    fn per_app_state_restores_on_focus_change_when_enabled() {
+        let mut s = Session::new(EngineConfig::default());
+        s.set_options(SessionOptions {
+            toggle_shortcut: ToggleShortcut::CtrlShift,
+            esc_restore: true,
+            remember_app_state: true,
+        });
+        let mut map = HashMap::new();
+        map.insert("com.app.a".into(), false);
+        map.insert("com.app.b".into(), true);
+        s.replace_app_states(map);
+
+        assert!(matches!(
+            s.handle(SessionEvent::FocusChanged {
+                app_id: "com.app.a".into()
+            }),
+            SessionAction::ToggledEnabled(false)
+        ));
+        assert!(!s.config().enabled);
+
+        assert!(matches!(
+            s.handle(SessionEvent::FocusChanged {
+                app_id: "com.app.b".into()
+            }),
+            SessionAction::ToggledEnabled(true)
+        ));
+        assert!(s.config().enabled);
     }
 }

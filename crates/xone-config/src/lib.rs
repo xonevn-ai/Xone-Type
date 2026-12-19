@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
-use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
+use xone_ime_core::{EngineConfig, InputMethod, ToneStyle, Winner};
 
 pub const CONFIG_VERSION: u32 = 1;
 pub const BUNDLE_ID: &str = "vn.xone.type";
@@ -69,12 +69,63 @@ impl From<ToneStyleConfig> for ToneStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ToggleShortcut {
+    #[default]
+    CtrlShift,
+    DoubleShift,
+    Disabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WordWinnerConfig {
+    #[default]
+    English,
+    Vietnamese,
+}
+
+impl From<WordWinnerConfig> for Winner {
+    fn from(value: WordWinnerConfig) -> Self {
+        match value {
+            WordWinnerConfig::English => Self::English,
+            WordWinnerConfig::Vietnamese => Self::Vietnamese,
+        }
+    }
+}
+
+impl From<Winner> for WordWinnerConfig {
+    fn from(value: Winner) -> Self {
+        match value {
+            Winner::English => Self::English,
+            Winner::Vietnamese => Self::Vietnamese,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnippetConfig {
     pub id: String,
     pub trigger: String,
     pub expansion: String,
     #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordExceptionConfig {
+    pub id: String,
+    pub word: String,
+    #[serde(default)]
+    pub winner: WordWinnerConfig,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppStateConfig {
+    pub app_id: String,
     pub enabled: bool,
 }
 
@@ -90,7 +141,12 @@ pub struct AppConfig {
     pub auto_restore_english: bool,
     pub enable_macros: bool,
     pub autostart: bool,
+    pub toggle_shortcut: ToggleShortcut,
+    pub esc_restore: bool,
+    pub remember_app_state: bool,
     pub snippets: Vec<SnippetConfig>,
+    pub word_exceptions: Vec<WordExceptionConfig>,
+    pub app_states: Vec<AppStateConfig>,
 }
 
 fn default_true() -> bool {
@@ -110,7 +166,12 @@ impl Default for AppConfig {
             auto_restore_english: eng.auto_restore_english,
             enable_macros: eng.enable_macros,
             autostart: false,
+            toggle_shortcut: ToggleShortcut::default(),
+            esc_restore: true,
+            remember_app_state: false,
             snippets: Vec::new(),
+            word_exceptions: Vec::new(),
+            app_states: Vec::new(),
         }
     }
 }
@@ -538,5 +599,67 @@ mod tests {
 
         let loaded = load_at(&path).unwrap();
         assert_eq!(loaded.config().snippets.len(), 30);
+    }
+
+    #[test]
+    fn legacy_v1_config_loads_with_new_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let legacy = "\
+version = 1
+enabled = false
+method = \"vni\"
+tone_style = \"traditional\"
+quick_consonant_start = false
+quick_consonant_end = false
+auto_restore_english = true
+enable_macros = true
+autostart = false
+snippets = []
+";
+        fs::write(&path, legacy).unwrap();
+        let status = load_at(&path).unwrap();
+        let cfg = status.config();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.method, InputMethodConfig::Vni);
+        assert_eq!(cfg.toggle_shortcut, ToggleShortcut::CtrlShift);
+        assert!(cfg.esc_restore);
+        assert!(!cfg.remember_app_state);
+        assert!(cfg.word_exceptions.is_empty());
+        assert!(cfg.app_states.is_empty());
+    }
+
+    #[test]
+    fn roundtrip_preserves_shortcuts_exceptions_and_app_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        update_at(&path, |cfg| {
+            cfg.toggle_shortcut = ToggleShortcut::DoubleShift;
+            cfg.esc_restore = false;
+            cfg.remember_app_state = true;
+            cfg.word_exceptions.push(WordExceptionConfig {
+                id: "ex1".into(),
+                word: "xone".into(),
+                winner: WordWinnerConfig::English,
+                enabled: true,
+            });
+            cfg.app_states.push(AppStateConfig {
+                app_id: "com.apple.Notes".into(),
+                enabled: false,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        let loaded = load_at(&path).unwrap();
+        let cfg = loaded.config();
+        assert_eq!(cfg.toggle_shortcut, ToggleShortcut::DoubleShift);
+        assert!(!cfg.esc_restore);
+        assert!(cfg.remember_app_state);
+        assert_eq!(cfg.word_exceptions.len(), 1);
+        assert_eq!(cfg.word_exceptions[0].word, "xone");
+        assert_eq!(cfg.app_states.len(), 1);
+        assert_eq!(cfg.app_states[0].app_id, "com.apple.Notes");
+        assert!(!cfg.app_states[0].enabled);
     }
 }

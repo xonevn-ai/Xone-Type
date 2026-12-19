@@ -39,6 +39,10 @@ impl Lexicon {
         self.overrides.remove(&raw.to_ascii_lowercase());
     }
 
+    pub fn clear_overrides(&mut self) {
+        self.overrides.clear();
+    }
+
     /// Trả về `true` nếu phím thô tiếng Anh thắng.
     pub fn english_wins(&self, raw: &str) -> bool {
         let lower = raw.to_ascii_lowercase();

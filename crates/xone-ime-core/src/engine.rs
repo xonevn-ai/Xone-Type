@@ -67,6 +67,17 @@ impl Engine {
         self.lexicon.clear_override(raw);
     }
 
+    pub fn replace_word_overrides<I, S>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = (S, Winner)>,
+        S: AsRef<str>,
+    {
+        self.lexicon.clear_overrides();
+        for (raw, winner) in items {
+            self.lexicon.set_override(raw.as_ref(), winner);
+        }
+    }
+
     pub fn macros_mut(&mut self) -> &mut MacroTable {
         &mut self.macros
     }
