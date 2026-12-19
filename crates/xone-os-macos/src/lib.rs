@@ -258,6 +258,16 @@ pub mod benchmark {
             expected: "macos",
             ends_with_newline: true,
         },
+        BenchmarkWord {
+            raw: "khas",
+            expected: "khá",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "hoawcj",
+            expected: "hoặc",
+            ends_with_newline: false,
+        },
     ];
 
     #[cfg(test)]

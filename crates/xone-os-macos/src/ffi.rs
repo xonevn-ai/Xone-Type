@@ -37,6 +37,7 @@ pub const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFFFFFF;
 
 pub const K_CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 pub const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+pub const K_CG_EVENT_SOURCE_STATE_PRIVATE: i32 = -1;
 
 pub const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
 pub const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
@@ -89,6 +90,8 @@ extern "C" {
         virtual_key: CgKeyCode,
         key_down: bool,
     ) -> CgEventRef;
+    #[link_name = "CGEventSourceCreate"]
+    pub fn cg_event_source_create(state_id: i32) -> CgEventSourceRef;
     #[link_name = "CGEventKeyboardSetUnicodeString"]
     pub fn cg_event_keyboard_set_unicode_string(
         event: CgEventRef,

@@ -436,4 +436,81 @@ mod tests {
         s.handle(SessionEvent::SecureInputChanged(false));
         assert!(!s.is_secure_input());
     }
+
+    #[test]
+    fn khas_produces_kha_acute() {
+        let mut s = Session::new(EngineConfig::default());
+        assert!(matches!(
+            s.handle(SessionEvent::Char('K')),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle(SessionEvent::Char('h')),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
+        match s.handle(SessionEvent::Char('s')) {
+            SessionAction::Replace {
+                delete,
+                insert,
+                consume,
+            } => {
+                assert_eq!(delete, 1);
+                assert_eq!(&*insert, "á");
+                assert!(consume);
+            }
+            _ => panic!("expected Replace"),
+        }
+        assert!(matches!(
+            s.handle(SessionEvent::Boundary(' ')),
+            SessionAction::PassThrough
+        ));
+    }
+
+    #[test]
+    fn hoac_variants_in_telex() {
+        for raw in ["hoawcj", "hoacwj", "hoawjc", "hoacjw", "hoajwc", "hoajcw"] {
+            let mut s = Session::new(EngineConfig::default());
+            let mut screen = String::new();
+            for ch in raw.chars() {
+                match s.handle(SessionEvent::Char(ch)) {
+                    SessionAction::PassThrough => screen.push(ch),
+                    SessionAction::Replace {
+                        delete,
+                        insert,
+                        consume,
+                    } => {
+                        for _ in 0..delete {
+                            screen.pop();
+                        }
+                        screen.push_str(&insert);
+                        if !consume {
+                            screen.push(ch);
+                        }
+                    }
+                    SessionAction::ToggledEnabled(_) => {}
+                }
+            }
+            if let SessionAction::Replace {
+                delete,
+                insert,
+                consume,
+            } = s.handle(SessionEvent::Boundary(' '))
+            {
+                for _ in 0..delete {
+                    screen.pop();
+                }
+                screen.push_str(&insert);
+                if !consume {
+                    screen.push(' ');
+                }
+            } else {
+                screen.push(' ');
+            }
+            assert_eq!(screen, "hoặc ", "raw={raw}");
+        }
+    }
 }
