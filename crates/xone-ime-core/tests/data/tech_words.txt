@@ -26,8 +26,8 @@ aws
 axios
 babel
 backend
-backtick
 backoff
+backtick
 bar
 base64
 bash
@@ -140,15 +140,15 @@ esm
 etcd
 eval
 exfat
-ext4
 expr
+ext4
 fastapi
 fcitx
 fcitx5
 ffi
-figma
 ffmpeg
 fifo
+figma
 firebase
 firefox
 firestore
@@ -320,8 +320,8 @@ param
 params
 parser
 passwd
-payload
 pavucontrol
+payload
 pdf
 pem
 perf
@@ -392,8 +392,8 @@ sass
 scala
 schema
 scowl
-sdk
 scss
+sdk
 semver
 serde
 sha256
@@ -404,7 +404,6 @@ shortcode
 shortcut
 sigterm
 simd
-symlink
 slack
 snap
 snippet
@@ -426,8 +425,8 @@ sudo
 svelte
 svg
 swagger
-swiftui
 sway
+swiftui
 symlink
 sysctl
 systemd
@@ -439,8 +438,8 @@ tauri
 tcp
 telemetry
 terraform
-textarea
 texmf
+textarea
 throttle
 timestamp
 tls
@@ -476,10 +475,10 @@ var
 vars
 vec
 vercel
+vim
 viqr
 vite
 vitest
-vim
 vni
 vnkey
 vscode

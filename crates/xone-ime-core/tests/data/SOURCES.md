@@ -12,3 +12,7 @@
 
 3. **`vietnamese_wins.txt`**
    - Danh sách từ mơ hồ giữa tiếng Anh và tiếng Việt mà mặc định tiếng Việt thắng (do chủ dự án duyệt tại cổng G3).
+
+4. **`tech_words.txt`**
+   - **Nguồn:** Tự viết bởi dự án XONE Type (những từ công nghệ phổ biến không có trong SCOWL).
+   - **Giấy phép:** MIT License (cùng giấy phép của dự án).

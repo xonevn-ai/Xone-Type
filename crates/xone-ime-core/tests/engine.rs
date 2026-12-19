@@ -235,3 +235,48 @@ fn auto_restore_off_keeps_displayed() {
     });
     assert_eq!(type_keys(&mut eng, "test "), "tét ");
 }
+
+#[test]
+fn adr_0001_context_table() {
+    // Mọi ca trong bảng Bối cảnh của ADR-0001
+    let telex_cases = [
+        ("pizza ", "pizza "),
+        ("camera ", "camera "),
+        ("java ", "java "),
+        ("params ", "params "),
+        ("rust ", "rút "),
+        ("list ", "lít "),
+        ("trust ", "trút "),
+        ("tw", "tư"),
+        ("sw", "sư"),
+        ("nhw", "như"),
+        ("dduwocj", "được"),
+        ("thuowr", "thuở"),
+        ("quow", "quơ"),
+        ("AAA", "AA"),
+        ("DDD", "DD"),
+        ("uoww", "uow"),
+    ];
+    for (input, expected) in telex_cases {
+        let mut eng = Engine::new(EngineConfig::default());
+        assert_eq!(type_keys(&mut eng, input), expected, "telex {input}");
+    }
+
+    // Kiểu cũ: dời dấu khi có âm cuối
+    for (input, expected) in [("hoafn", "hoàn"), ("toasn", "toán")] {
+        let mut eng = Engine::new(EngineConfig {
+            tone_style: ToneStyle::Traditional,
+            ..Default::default()
+        });
+        assert_eq!(type_keys(&mut eng, input), expected, "trad {input}");
+    }
+
+    // VNI hoàn nguyên lặp phím
+    for (input, expected) in [("a88", "a8"), ("d99", "d9")] {
+        let mut eng = Engine::new(EngineConfig {
+            method: InputMethod::Vni,
+            ..Default::default()
+        });
+        assert_eq!(type_keys(&mut eng, input), expected, "vni {input}");
+    }
+}

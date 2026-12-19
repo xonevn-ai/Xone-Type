@@ -110,7 +110,6 @@ noon
 nor
 nuts
 own
-param
 queen
 quits
 rams

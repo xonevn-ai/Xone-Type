@@ -22,7 +22,6 @@ body:
       options:
         - Telex
         - VNI
-        - VIQR
     validations:
       required: true
   - type: textarea
