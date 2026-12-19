@@ -1,0 +1,71 @@
+[data-os="ubuntu"] {
+  --font-sans: "Ubuntu", "Cantarell", system-ui, sans-serif;
+  --font-mono: "Ubuntu Mono", monospace;
+
+  --window-radius: 12px;
+  --group-radius: 12px;
+  --control-radius: 8px;
+  --sidebar-item-radius: 8px;
+
+  --row-gap: 0px;
+  --group-border-width: 1px;
+  --header-height: 48px;
+
+  --accent: #b5380d;
+  --accent-hover: #9a2f0a;
+  --accent-fg: #ffffff;
+  --switch-on: #b5380d;
+  --switch-off: #78716c;
+  --focus-ring: #b5380d;
+  --logo-bg: #b5380d;
+
+  --bg-canvas: #e7e5e4;
+  --bg-window: #fafafa;
+  --bg-sidebar: #f2f2f2;
+  --bg-surface: #ffffff;
+  --bg-subtle: #e5e7eb;
+  --bg-hover: rgba(0, 0, 0, 0.05);
+
+  --fg-primary: #1c1917;
+  --fg-secondary: #57534e;
+  --border-subtle: rgba(0, 0, 0, 0.11);
+  --shadow-window: 0 20px 48px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.09);
+
+  --danger-bg: #fef2f2;
+  --danger-border: #fca5a5;
+  --danger-fg: #991b1b;
+
+  --info-bg: #fff7ed;
+  --info-border: #fdba74;
+  --info-fg: #9a3412;
+}
+
+[data-os="ubuntu"][data-theme="dark"] {
+  --accent: #b5380d;
+  --accent-hover: #c94112;
+  --accent-fg: #ffffff;
+  --switch-on: #b5380d;
+  --switch-off: #57534e;
+  --focus-ring: #fb923c;
+  --logo-bg: #b5380d;
+
+  --bg-canvas: #18131a;
+  --bg-window: #242424;
+  --bg-sidebar: #2c2c2c;
+  --bg-surface: #333333;
+  --bg-subtle: #424242;
+  --bg-hover: rgba(255, 255, 255, 0.07);
+
+  --fg-primary: #fafaf9;
+  --fg-secondary: #d6d3d1;
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --shadow-window: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.1);
+
+  --danger-bg: #450a0a;
+  --danger-border: #b91c1c;
+  --danger-fg: #fecaca;
+
+  --info-bg: #431407;
+  --info-border: #c2410c;
+  --info-fg: #fed7aa;
+}
