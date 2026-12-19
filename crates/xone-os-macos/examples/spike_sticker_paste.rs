@@ -63,6 +63,7 @@ mod macos_spike {
         PngTiff,
         GifData,
         GifUrl,
+        Combined,
     }
 
     impl PasteMode {
@@ -73,8 +74,9 @@ mod macos_spike {
                 "png-tiff" => Ok(Self::PngTiff),
                 "gif-data" => Ok(Self::GifData),
                 "gif-url" => Ok(Self::GifUrl),
+                "combined" => Ok(Self::Combined),
                 _ => Err(format!(
-                    "Chế độ '{s}' không hợp lệ. Dùng: png | tiff | png-tiff | gif-data | gif-url"
+                    "Chế độ '{s}' không hợp lệ. Dùng: png | tiff | png-tiff | gif-data | gif-url | combined"
                 )),
             }
         }
@@ -82,7 +84,7 @@ mod macos_spike {
         fn default_path(self) -> &'static str {
             match self {
                 Self::Png | Self::Tiff | Self::PngTiff => DEFAULT_PNG_PATH,
-                Self::GifData | Self::GifUrl => DEFAULT_GIF_PATH,
+                Self::GifData | Self::GifUrl | Self::Combined => DEFAULT_GIF_PATH,
             }
         }
     }
@@ -263,6 +265,7 @@ mod macos_spike {
         let mut file_override: Option<PathBuf> = None;
         let mut no_paste = false;
         let mut delay_ms: u64 = 0;
+        let mut restore_clip = false;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -275,14 +278,66 @@ mod macos_spike {
                     file_override = Some(PathBuf::from(val));
                 }
                 "--no-paste" => no_paste = true,
+                "--restore" => restore_clip = true,
                 "--delay-ms" => {
                     let val = args.next().ok_or("Thiếu giá trị cho --delay-ms")?;
                     delay_ms = val
                         .parse::<u64>()
                         .map_err(|_| format!("--delay-ms không hợp lệ: {val}"))?;
                 }
+                "--verify-restore" => {
+                    return verify_clipboard_restore_40();
+                }
                 other => return Err(format!("Tham số không hỗ trợ: {other}")),
             }
+        }
+
+        if mode == PasteMode::Combined {
+            use xone_os_macos::sticker_paste::{
+                macos::{file_path_to_url_string, MacOsPasteboardBackend},
+                ClipboardBackend, StickerPasteData,
+            };
+            let backend = MacOsPasteboardBackend;
+            let saved_clip = restore_clip.then(|| backend.read_snapshot());
+            let gif_path = PathBuf::from(
+                "/Users/dotiendiep/XoneVN/Xone-Type/assets/stickers/xone/be-phim-cam-on.gif",
+            );
+            let png_path = PathBuf::from(
+                "/Users/dotiendiep/XoneVN/Xone-Type/assets/stickers/xone/be-phim-cam-on.png",
+            );
+            let gif_bytes = fs::read(&gif_path).map_err(|e| e.to_string())?;
+            let png_bytes = fs::read(&png_path).map_err(|e| e.to_string())?;
+            let gif_url = file_path_to_url_string(&gif_path)?;
+            let payload = StickerPasteData::Animated {
+                gif_bytes: &gif_bytes,
+                gif_file_url: &gif_url,
+                png_bytes: &png_bytes,
+            };
+            let cc = backend.write_sticker(&payload)?;
+            let types = unsafe {
+                let pb_cls = objc_get_class(c"NSPasteboard".as_ptr());
+                let pb = msg0(pb_cls, c"generalPasteboard".as_ptr());
+                pasteboard_types(pb)
+            };
+            println!("combined changeCount={cc} types={types:?} url={gif_url}");
+            if !no_paste {
+                if delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                post_cmd_v()?;
+                println!("sent Cmd+V");
+                if let Some(snap) = saved_clip {
+                    thread::sleep(Duration::from_millis(1000));
+                    if backend.change_count() == cc {
+                        let ok = backend.write_snapshot(&snap);
+                        println!("restored_clipboard={ok}");
+                    }
+                }
+            } else if let Some(snap) = saved_clip {
+                let ok = backend.write_snapshot(&snap);
+                println!("restored_clipboard={ok}");
+            }
+            return Ok(());
         }
 
         let path = file_override.unwrap_or_else(|| PathBuf::from(mode.default_path()));
@@ -370,6 +425,7 @@ mod macos_spike {
                         return Err("writeObjects: NSURL thất bại".to_string());
                     }
                 }
+                PasteMode::Combined => unreachable!(),
             }
 
             let cc = msg0_isize(pb, c"changeCount".as_ptr());
@@ -391,6 +447,136 @@ mod macos_spike {
             post_cmd_v()?;
             println!("sent Cmd+V");
         }
+        Ok(())
+    }
+
+    fn verify_clipboard_restore_40() -> Result<(), String> {
+        use xone_os_macos::sticker_paste::{
+            macos::MacOsPasteboardBackend, ClipboardBackend, ClipboardSnapshot, PasteboardItemData,
+            StickerPasteData,
+        };
+
+        let backend = MacOsPasteboardBackend;
+        let saved_user_clip = backend.read_snapshot();
+
+        let gif_bytes =
+            fs::read("/Users/dotiendiep/XoneVN/Xone-Type/assets/stickers/xone/be-phim-cam-on.gif")
+                .map_err(|e| e.to_string())?;
+        let png_bytes =
+            fs::read("/Users/dotiendiep/XoneVN/Xone-Type/assets/stickers/xone/be-phim-cam-on.png")
+                .map_err(|e| e.to_string())?;
+        let url_str = "file:///tmp/sticker.gif";
+
+        let samples: [(&str, ClipboardSnapshot); 4] = [
+            (
+                "text",
+                ClipboardSnapshot {
+                    items: vec![PasteboardItemData {
+                        entries: vec![(
+                            "public.utf8-plain-text".into(),
+                            b"Van ban thu nghiem tieng Viet".to_vec(),
+                        )],
+                    }],
+                },
+            ),
+            (
+                "rtf",
+                ClipboardSnapshot {
+                    items: vec![PasteboardItemData {
+                        entries: vec![
+                            ("public.rtf".into(), b"{\\rtf1\\ansi Xin chao}".to_vec()),
+                            ("public.utf8-plain-text".into(), b"Xin chao".to_vec()),
+                        ],
+                    }],
+                },
+            ),
+            (
+                "image",
+                ClipboardSnapshot {
+                    items: vec![PasteboardItemData {
+                        entries: vec![("public.png".into(), png_bytes.clone())],
+                    }],
+                },
+            ),
+            (
+                "file",
+                ClipboardSnapshot {
+                    items: vec![PasteboardItemData {
+                        entries: vec![(
+                            "public.file-url".into(),
+                            b"file:///Users/dotiendiep/XoneVN/Xone-Type/README.md".to_vec(),
+                        )],
+                    }],
+                },
+            ),
+        ];
+
+        for (label, expected) in &samples {
+            for round in 0..10 {
+                if !backend.write_snapshot(expected) {
+                    let _ = backend.write_snapshot(&saved_user_clip);
+                    return Err(format!("Ghi snapshot mẫu thất bại ở {label} lần {round}"));
+                }
+                let snap = backend.read_snapshot();
+                let payload = StickerPasteData::Animated {
+                    gif_bytes: &gif_bytes,
+                    gif_file_url: url_str,
+                    png_bytes: &png_bytes,
+                };
+                let cc = backend.write_sticker(&payload)?;
+                if backend.change_count() != cc {
+                    let _ = backend.write_snapshot(&saved_user_clip);
+                    return Err("changeCount không khớp sau khi ghi sticker".into());
+                }
+                if !backend.write_snapshot(&snap) {
+                    let _ = backend.write_snapshot(&saved_user_clip);
+                    return Err(format!("Trả lại snapshot thất bại ở {label} lần {round}"));
+                }
+                let after = backend.read_snapshot();
+                if after != snap {
+                    let after_types: Vec<Vec<&str>> = after
+                        .items
+                        .iter()
+                        .map(|it| it.entries.iter().map(|(u, _)| u.as_str()).collect())
+                        .collect();
+                    let snap_types: Vec<Vec<&str>> = snap
+                        .items
+                        .iter()
+                        .map(|it| it.entries.iter().map(|(u, _)| u.as_str()).collect())
+                        .collect();
+                    let _ = backend.write_snapshot(&saved_user_clip);
+                    return Err(format!(
+                        "Sai lệch clipboard (after != snap) ở {label} lần {round}: snap={snap_types:?} after={after_types:?}"
+                    ));
+                }
+                for (i, exp_item) in expected.items.iter().enumerate() {
+                    let Some(act_item) = after.items.get(i) else {
+                        let _ = backend.write_snapshot(&saved_user_clip);
+                        return Err(format!("Thiếu item {i} ở {label} lần {round}"));
+                    };
+                    for (uti, exp_bytes) in &exp_item.entries {
+                        match act_item.entries.iter().find(|(u, _)| u == uti) {
+                            Some((_, act_bytes)) if act_bytes == exp_bytes => {}
+                            Some((_, act_bytes)) => {
+                                let _ = backend.write_snapshot(&saved_user_clip);
+                                return Err(format!(
+                                    "Sai bytes UTI {uti} ở {label} lần {round}: {} != {}",
+                                    act_bytes.len(),
+                                    exp_bytes.len()
+                                ));
+                            }
+                            None => {
+                                let _ = backend.write_snapshot(&saved_user_clip);
+                                return Err(format!("Thiếu UTI {uti} ở {label} lần {round}"));
+                            }
+                        }
+                    }
+                }
+            }
+            println!("RESTORE_OK[{label}]: 10/10 giữ nguyên 100%");
+        }
+
+        let _ = backend.write_snapshot(&saved_user_clip);
         Ok(())
     }
 }

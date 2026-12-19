@@ -110,6 +110,10 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
+echo "Copying Xone stickers into $RESOURCES_DIR/stickers..."
+mkdir -p "$RESOURCES_DIR/stickers"
+cp -R "$ROOT/assets/stickers/xone/." "$RESOURCES_DIR/stickers/"
+
 echo "Signing nested app $SETTINGS_APP_DIR..."
 codesign --force --options runtime --sign "$XONE_SIGN_IDENTITY" "$SETTINGS_APP_DIR"
 codesign --verify --verbose=2 "$SETTINGS_APP_DIR"

@@ -59,6 +59,10 @@ mod desktop {
         },
         permission::{is_accessibility_trusted, open_accessibility_settings},
         secure::is_secure_input_enabled,
+        sticker_paste::{
+            macos::{file_path_to_url_string, MacOsPasteboardBackend},
+            ClipboardRestoreController, StickerPasteData,
+        },
         tap::{MacOsTap, TapNotice},
     };
 
@@ -138,6 +142,18 @@ mod desktop {
         IpcInsertSymbol {
             symbol_id: String,
             skin_tone: u8,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        IpcInsertSticker {
+            sticker_id: String,
+            animated: bool,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        #[cfg(target_os = "macos")]
+        MainPasteSticker {
+            target_pid: i32,
+            sticker_id: String,
+            animated: bool,
             reply: mpsc::Sender<Result<(), String>>,
         },
         IpcDismissPicker,
@@ -435,6 +451,38 @@ mod desktop {
                         }
                     }
                 }
+                IpcRequest::InsertSticker {
+                    sticker_id,
+                    animated,
+                    ..
+                } => {
+                    let (tx, rx) = mpsc::channel();
+                    if proxy
+                        .send_event(AgentWakeup::IpcInsertSticker {
+                            sticker_id,
+                            animated,
+                            reply: tx,
+                        })
+                        .is_err()
+                    {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        match rx.recv_timeout(Duration::from_secs(2)) {
+                            Ok(Ok(())) => IpcMessage::Ok { v: IPC_VERSION },
+                            Ok(Err(message)) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message,
+                            },
+                            Err(_) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message: "Quá thời gian chờ dán sticker".into(),
+                            },
+                        }
+                    }
+                }
                 IpcRequest::DismissPicker { .. } => {
                     let _ = proxy.send_event(AgentWakeup::IpcDismissPicker);
                     IpcMessage::Ok { v: IPC_VERSION }
@@ -529,6 +577,48 @@ mod desktop {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn resolve_stickers_dir() -> Option<PathBuf> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(macos_dir) = exe.parent() {
+                let bundled = macos_dir.join("../Resources/stickers");
+                if bundled.is_dir() {
+                    return Some(bundled);
+                }
+            }
+        }
+        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/stickers/xone");
+        dev.is_dir().then_some(dev)
+    }
+
+    #[cfg(unix)]
+    fn focus_target_and_verify(target_pid: i32) -> Result<(), String> {
+        if !is_process_alive(target_pid) {
+            return Err("Ứng dụng đích đã đóng hoặc không còn nhận nhập liệu.".to_string());
+        }
+        if !activate_app_pid(target_pid) {
+            return Err("Không thể trả tiêu điểm về ứng dụng đích.".to_string());
+        }
+        let mut focused = false;
+        for _ in 0..50 {
+            if frontmost_app().is_some_and(|(_, pid)| pid == target_pid) {
+                focused = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !focused {
+            return Err("Không thể trả tiêu điểm về ứng dụng đích.".to_string());
+        }
+        if !is_accessibility_trusted() {
+            return Err("Chưa có quyền Accessibility để chèn biểu tượng.".to_string());
+        }
+        if is_secure_input_enabled() {
+            return Err("Đang ở ô nhập liệu bảo mật (Secure Input), không thể chèn.".to_string());
+        }
+        Ok(())
+    }
+
     fn open_settings_window() {
         #[cfg(target_os = "macos")]
         {
@@ -596,10 +686,16 @@ mod desktop {
         ipc_hub: Arc<IpcHub>,
         #[cfg(unix)]
         socket_cleanup_path: Option<PathBuf>,
+        #[cfg(target_os = "macos")]
+        sticker_paste: ClipboardRestoreController<MacOsPasteboardBackend>,
     }
 
     impl Drop for AgentApp {
         fn drop(&mut self) {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = self.sticker_paste.restore_now();
+            }
             #[cfg(unix)]
             if let Some(path) = self.socket_cleanup_path.take() {
                 let _ = std::fs::remove_file(path);
@@ -965,6 +1061,10 @@ mod desktop {
             match event {
                 AgentWakeup::Menu(id) => {
                     if id == self.ids.quit {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = self.sticker_paste.restore_now();
+                        }
                         self.tap.take();
                         event_loop.exit();
                     } else if id == self.ids.open_settings {
@@ -1092,45 +1192,8 @@ mod desktop {
                     #[cfg(unix)]
                     {
                         thread::spawn(move || {
-                            if !is_process_alive(target_pid) {
-                                let _ = reply.send(Err(
-                                    "Ứng dụng đích đã đóng hoặc không còn nhận nhập liệu."
-                                        .to_string(),
-                                ));
-                                return;
-                            }
-                            if !activate_app_pid(target_pid) {
-                                let _ = reply.send(Err(
-                                    "Không thể trả tiêu điểm về ứng dụng đích.".to_string(),
-                                ));
-                                return;
-                            }
-                            let mut focused = false;
-                            for _ in 0..50 {
-                                if frontmost_app().is_some_and(|(_, pid)| pid == target_pid) {
-                                    focused = true;
-                                    break;
-                                }
-                                thread::sleep(Duration::from_millis(10));
-                            }
-                            if !focused {
-                                // Không gửi phím khi ứng dụng khác đang ở phía trước.
-                                let _ = reply.send(Err(
-                                    "Không thể trả tiêu điểm về ứng dụng đích.".to_string(),
-                                ));
-                                return;
-                            }
-                            if !is_accessibility_trusted() {
-                                let _ = reply
-                                    .send(Err("Chưa có quyền Accessibility để chèn biểu tượng."
-                                        .to_string()));
-                                return;
-                            }
-                            if is_secure_input_enabled() {
-                                let _ = reply.send(Err(
-                                    "Đang ở ô nhập liệu bảo mật (Secure Input), không thể chèn."
-                                        .to_string(),
-                                ));
+                            if let Err(err) = focus_target_and_verify(target_pid) {
+                                let _ = reply.send(Err(err));
                                 return;
                             }
                             if post_unicode_session(DEFAULT_UNICODE_KEYCODE, glyph) {
@@ -1150,6 +1213,105 @@ mod desktop {
                                 .send(Err("Chèn biểu tượng qua bảng mới hỗ trợ macOS ở mốc này."
                                     .to_string()));
                     }
+                }
+                AgentWakeup::IpcInsertSticker {
+                    sticker_id,
+                    animated,
+                    reply,
+                } => {
+                    if xone_symbols::validate_sticker_id(&sticker_id).is_none() {
+                        let _ = reply.send(Err(
+                            "Mã sticker không nằm trong danh mục hợp lệ.".to_string()
+                        ));
+                        return;
+                    }
+                    let Some((_, target_pid)) = self.picker_target.clone() else {
+                        let _ = reply.send(Err(
+                            "Chưa xác định được ứng dụng đích để dán sticker.".to_string()
+                        ));
+                        return;
+                    };
+                    #[cfg(target_os = "macos")]
+                    {
+                        let proxy = self.proxy.clone();
+                        thread::spawn(move || {
+                            if let Err(err) = focus_target_and_verify(target_pid) {
+                                let _ = reply.send(Err(err));
+                                return;
+                            }
+                            if proxy
+                                .send_event(AgentWakeup::MainPasteSticker {
+                                    target_pid,
+                                    sticker_id,
+                                    animated,
+                                    reply: reply.clone(),
+                                })
+                                .is_err()
+                            {
+                                let _ = reply.send(Err("Agent đang thoát".to_string()));
+                            }
+                        });
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = (animated, target_pid);
+                        let _ =
+                            reply.send(Err("Dán sticker mới hỗ trợ macOS ở mốc này.".to_string()));
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                AgentWakeup::MainPasteSticker {
+                    target_pid,
+                    sticker_id,
+                    animated,
+                    reply,
+                } => {
+                    let res = (|| -> Result<(), String> {
+                        if xone_symbols::validate_sticker_id(&sticker_id).is_none() {
+                            return Err("Mã sticker không nằm trong danh mục hợp lệ.".to_string());
+                        }
+                        if !frontmost_app().is_some_and(|(_, pid)| pid == target_pid) {
+                            return Err("Không thể trả tiêu điểm về ứng dụng đích.".to_string());
+                        }
+                        if !is_accessibility_trusted() {
+                            return Err("Chưa có quyền Accessibility để dán sticker.".to_string());
+                        }
+                        if is_secure_input_enabled() {
+                            return Err(
+                                "Đang ở ô nhập liệu bảo mật (Secure Input), không thể dán."
+                                    .to_string(),
+                            );
+                        }
+                        let dir = resolve_stickers_dir().ok_or_else(|| {
+                            "Không tìm thấy thư mục tài nguyên sticker.".to_string()
+                        })?;
+                        let png_path = dir.join(format!("{sticker_id}.png"));
+                        let png_bytes = std::fs::read(&png_path)
+                            .map_err(|e| format!("Không đọc được tệp PNG sticker: {e}"))?;
+                        if animated {
+                            let gif_path = dir.join(format!("{sticker_id}.gif"));
+                            let gif_bytes = std::fs::read(&gif_path)
+                                .map_err(|e| format!("Không đọc được tệp GIF sticker: {e}"))?;
+                            let gif_url = file_path_to_url_string(&gif_path)?;
+                            let payload = StickerPasteData::Animated {
+                                gif_bytes: &gif_bytes,
+                                gif_file_url: &gif_url,
+                                png_bytes: &png_bytes,
+                            };
+                            let deadline =
+                                self.sticker_paste.paste_sticker(&payload, Instant::now())?;
+                            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                        } else {
+                            let payload = StickerPasteData::Static {
+                                png_bytes: &png_bytes,
+                            };
+                            let deadline =
+                                self.sticker_paste.paste_sticker(&payload, Instant::now())?;
+                            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                        }
+                        Ok(())
+                    })();
+                    let _ = reply.send(res);
                 }
                 AgentWakeup::IpcDismissPicker => {
                     if let Some((_, pid)) = self.picker_target {
@@ -1177,11 +1339,21 @@ mod desktop {
         }
 
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = self.sticker_paste.restore_if_due(Instant::now());
+            }
             self.check_system_state();
+            let now = Instant::now();
+            #[cfg(target_os = "macos")]
+            let next_wake = match self.sticker_paste.next_deadline() {
+                Some(deadline) => deadline.min(now + Duration::from_secs(1)),
+                None => now + Duration::from_secs(1),
+            };
+            #[cfg(not(target_os = "macos"))]
+            let next_wake = now + Duration::from_secs(1);
             // Khi rảnh không thức dậy quá 1 lần mỗi giây
-            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_secs(1),
-            ));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next_wake));
         }
     }
 
@@ -1389,6 +1561,8 @@ mod desktop {
             ipc_hub,
             #[cfg(unix)]
             socket_cleanup_path,
+            #[cfg(target_os = "macos")]
+            sticker_paste: ClipboardRestoreController::new(MacOsPasteboardBackend),
         };
 
         app.sync_menu_and_icon(trusted, secure, external_ime);
