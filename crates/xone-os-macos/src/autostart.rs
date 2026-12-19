@@ -94,6 +94,11 @@ unsafe fn main_app_service() -> Option<(Id, Id)> {
     (!main_app.is_null()).then_some((sm_cls, main_app))
 }
 
+/// `true` nếu mã trạng thái `SMAppService` đang chờ người dùng duyệt trong Cài đặt hệ thống.
+fn is_pending_approval_status(status: isize) -> bool {
+    status == SM_APP_SERVICE_STATUS_REQUIRES_APPROVAL
+}
+
 /// Trạng thái thật của `SMAppService.mainApp`. Trả `None` khi không chạy trong gói `.app`.
 pub fn autostart_state() -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
@@ -104,6 +109,25 @@ pub fn autostart_state() -> Option<bool> {
         with_autorelease_pool(|| {
             let (_, main_app) = main_app_service()?;
             Some(send_0_isize(main_app, sel(c"status")) == SM_APP_SERVICE_STATUS_ENABLED)
+        })
+    }
+}
+
+/// `true` nếu macOS đang yêu cầu người dùng duyệt mục Đăng nhập trong Cài đặt hệ thống.
+pub fn autostart_pending_approval() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if !exe.to_string_lossy().contains(".app/Contents/MacOS/") {
+        return false;
+    }
+    unsafe {
+        with_autorelease_pool(|| {
+            main_app_service()
+                .map(|(_, main_app)| {
+                    is_pending_approval_status(send_0_isize(main_app, sel(c"status")))
+                })
+                .unwrap_or(false)
         })
     }
 }
@@ -157,6 +181,10 @@ mod tests {
         assert!(pending.unwrap_err().contains("mục Đăng nhập"));
         let denied = autostart_outcome(true, 0, Some("bị từ chối".into()));
         assert!(denied.unwrap_err().contains("bị từ chối"));
+        assert!(is_pending_approval_status(
+            SM_APP_SERVICE_STATUS_REQUIRES_APPROVAL
+        ));
+        assert!(!is_pending_approval_status(SM_APP_SERVICE_STATUS_ENABLED));
     }
 
     #[test]

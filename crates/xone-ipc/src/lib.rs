@@ -44,6 +44,9 @@ pub struct AgentStatus {
     /// Tăng mỗi lần cấu hình đổi, để cửa sổ Cài đặt biết cần đọc lại file.
     #[serde(default)]
     pub config_revision: u64,
+    /// `true` khi macOS yêu cầu duyệt XONE Type trong mục Đăng nhập.
+    #[serde(default)]
+    pub autostart_pending_approval: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -327,6 +330,7 @@ mod tests {
             disabled_by_timeout: false,
             config_warning: None,
             config_revision: 0,
+            autostart_pending_approval: false,
         };
         let responses = [
             IpcMessage::Ok { v: IPC_VERSION },
@@ -409,6 +413,7 @@ mod tests {
                             disabled_by_timeout: false,
                             config_warning: None,
                             config_revision: 0,
+                            autostart_pending_approval: false,
                         },
                     },
                     IpcRequest::SetEnabled { enabled, .. } => IpcMessage::Status {
@@ -421,6 +426,7 @@ mod tests {
                             disabled_by_timeout: false,
                             config_warning: None,
                             config_revision: 0,
+                            autostart_pending_approval: false,
                         },
                     },
                     IpcRequest::ReloadConfig { .. } => IpcMessage::Ok { v: IPC_VERSION },

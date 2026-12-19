@@ -45,7 +45,7 @@ mod desktop {
 
     #[cfg(target_os = "macos")]
     use xone_os_macos::{
-        autostart::{autostart_state, set_autostart},
+        autostart::{autostart_pending_approval, autostart_state, set_autostart},
         focus::{frontmost_bundle_id, register_app_activation_observer},
         input_source::{
             is_keyboard_layout_active, open_keyboard_settings, register_input_source_observer,
@@ -87,6 +87,10 @@ mod desktop {
     #[cfg(not(target_os = "macos"))]
     fn autostart_state() -> Option<bool> {
         None
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn autostart_pending_approval() -> bool {
+        false
     }
     #[cfg(not(target_os = "macos"))]
     fn set_autostart(_enabled: bool) -> Result<bool, String> {
@@ -435,6 +439,7 @@ mod desktop {
                 disabled_by_timeout: self.disabled_by_timeout,
                 config_warning: self.config_warning.clone(),
                 config_revision: self.config_revision,
+                autostart_pending_approval: autostart_pending_approval(),
             }
         }
 
@@ -661,6 +666,7 @@ mod desktop {
         }
 
         fn check_system_state(&mut self) {
+            self.sync_autostart_from_system();
             let trusted = is_accessibility_trusted();
             let secure = is_secure_input_enabled();
             let external_ime = !is_keyboard_layout_active();
@@ -693,7 +699,12 @@ mod desktop {
                 }
             }
 
-            if transition.menu_needs_sync {
+            #[cfg(unix)]
+            let pending_changed = self.ipc_hub.current_status().autostart_pending_approval
+                != autostart_pending_approval();
+            #[cfg(not(unix))]
+            let pending_changed = false;
+            if transition.menu_needs_sync || pending_changed {
                 self.sync_menu_and_icon(trusted, secure, external_ime);
             }
         }
@@ -979,6 +990,7 @@ mod desktop {
             disabled_by_timeout: false,
             config_warning: config_warning.clone(),
             config_revision: 0,
+            autostart_pending_approval: autostart_pending_approval(),
         };
         #[cfg(unix)]
         let ipc_hub = Arc::new(IpcHub::new(initial_status));
