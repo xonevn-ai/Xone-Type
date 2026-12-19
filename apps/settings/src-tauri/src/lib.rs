@@ -1393,6 +1393,18 @@ fn open_system_pane(pane: String) -> Result<(), String> {
     }
 }
 
+/// Agent đã thoát: bảng chọn chạy ngầm không còn việc gì. Để nó sống thì sau khi cập nhật app,
+/// agent mới sẽ mở lại bảng của bản cũ. Cửa sổ Cài đặt đang mở thì giữ nguyên.
+#[cfg(unix)]
+fn exit_if_only_in_background(app: &AppHandle) {
+    let settings_open = app.get_webview_window("main").is_some_and(|win| {
+        win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false)
+    });
+    if !settings_open {
+        app.exit(0);
+    }
+}
+
 #[cfg(unix)]
 fn start_ipc_subscriber(app: AppHandle) {
     let _ = thread::Builder::new()
@@ -1439,6 +1451,7 @@ fn start_ipc_subscriber(app: AppHandle) {
                         if last_online {
                             last_online = false;
                             emit_snapshot(&app, &cfg_path, &sock_path);
+                            exit_if_only_in_background(&app);
                         }
                     }
                     Err(_) => {

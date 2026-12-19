@@ -531,7 +531,7 @@ export function PickerWindow({
               autoCorrect="off"
               autoCapitalize="off"
               spellCheck={false}
-              placeholder="Tìm: phở, het tien, deadline, :tim..."
+              placeholder="Tìm: phở, deadline, :tim"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={handleSearchKeyDown}
