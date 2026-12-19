@@ -150,6 +150,21 @@ mod macos_bench {
         unsafe { f(obj, s) }
     }
 
+    unsafe fn send_next_event(app: Id, until: Id, mode: Id) -> Id {
+        let f: unsafe extern "C" fn(Id, Sel, u64, Id, Id, bool) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe {
+            f(
+                app,
+                sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"),
+                u64::MAX,
+                until,
+                mode,
+                true,
+            )
+        }
+    }
+
     unsafe fn nsstring(text: &str) -> Id {
         let cstr = CString::new(text).unwrap_or_else(|_| CString::new("").unwrap_or_default());
         let ns_string_cls = unsafe { cls(c"NSString") };
@@ -495,6 +510,7 @@ mod macos_bench {
                 sel(c"setActivationPolicy:"),
                 NS_APPLICATION_ACTIVATION_POLICY_REGULAR,
             );
+            send_0(app, sel(c"finishLaunching"));
         }
 
         let frame = NsRect {
@@ -557,10 +573,17 @@ mod macos_bench {
             send_1_bool(app, sel(c"activateIgnoringOtherApps:"), true);
         }
 
-        let run_loop = unsafe { send_0(cls(c"NSRunLoop"), sel(c"currentRunLoop")) };
+        let default_mode = unsafe { nsstring("kCFRunLoopDefaultMode") };
         let pump = |secs: f64| unsafe {
-            let date = send_1_f64(cls(c"NSDate"), sel(c"dateWithTimeIntervalSinceNow:"), secs);
-            send_1_id(run_loop, sel(c"runUntilDate:"), date);
+            let until = send_1_f64(cls(c"NSDate"), sel(c"dateWithTimeIntervalSinceNow:"), secs);
+            loop {
+                let ev = send_next_event(app, until, default_mode);
+                if ev.is_null() {
+                    break;
+                }
+                send_1_id(app, sel(c"sendEvent:"), ev);
+            }
+            send_0(app, sel(c"updateWindows"));
         };
         pump(0.3);
 
@@ -581,11 +604,19 @@ mod macos_bench {
                 send_1_id(window, sel(c"makeFirstResponder:"), text_view);
                 send_1_bool(app, sel(c"activateIgnoringOtherApps:"), true);
             }
-            pump(0.2);
 
-            let is_key = Arc::new(AtomicBool::new(unsafe {
-                send_0_bool(window, sel(c"isKeyWindow"))
-            }));
+            let wait_start = Instant::now();
+            while !unsafe { send_0_bool(window, sel(c"isKeyWindow")) } {
+                if wait_start.elapsed() > Duration::from_secs(3) {
+                    eprintln!(
+                        "KHÔNG THỂ FOCUS ({wpm} WPM): Cửa sổ kiểm thử không nhận được focus sau 3 giây."
+                    );
+                    std::process::exit(2);
+                }
+                pump(0.05);
+            }
+
+            let is_key = Arc::new(AtomicBool::new(true));
             let done = Arc::new(AtomicBool::new(false));
             let aborted = Arc::new(AtomicBool::new(false));
 
