@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import { App } from '../App';
 import { MemorySettingsBridge } from '../bridge/memoryBridge';
 import type { OsKind, PageId, ThemeMode } from '../bridge/types';
-import { PlaceholderPage } from '../pages/PlaceholderPage';
 import { DevToolbar } from './DevToolbar';
 
 function getInitialDevParams(): {
@@ -64,8 +63,6 @@ export function DevApp() {
       initialOs={os}
       initialTheme={theme}
       initialPage={initial.page}
-      showAllPages
-      renderPlaceholder={(label) => <PlaceholderPage title={label} />}
       devToolbar={
         !isScreenshotMode ? (
           <DevToolbar

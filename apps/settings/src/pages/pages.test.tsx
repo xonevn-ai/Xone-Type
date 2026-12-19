@@ -151,12 +151,184 @@ describe('General and Snippets pages', () => {
     expect(screen.queryByText('Chọn quy tắc phím Telex hoặc VNI')).not.toBeInTheDocument();
   });
 
-  it('hides unfinished pages from sidebar in production mode (showAllPages=false)', async () => {
+  it('shows all 7 settings pages in sidebar and passes axe accessibility audit on all of them', async () => {
+    const user = userEvent.setup();
     const bridge = new MemorySettingsBridge('macos');
-    render(<App bridge={bridge} showAllPages={false} />);
+    const { container } = render(<App bridge={bridge} />);
     await screen.findByText('Bật gõ tiếng Việt');
 
     const tabs = screen.getAllByRole('tab').map((el) => el.textContent?.trim());
-    expect(tabs).toEqual(['Chung', 'Gõ tắt']);
+    expect(tabs).toEqual([
+      'Chung',
+      'Phím tắt',
+      'Gõ tắt',
+      'Từ ngoại lệ',
+      'Ứng dụng',
+      'Trạng thái',
+      'Giới thiệu',
+    ]);
+
+    for (const tabLabel of tabs.slice(1)) {
+      await user.click(screen.getByRole('tab', { name: tabLabel }));
+      const audit = await axe.run(container);
+      expect(audit.violations).toEqual([]);
+    }
+  });
+
+  it('supports switching toggle shortcut and Esc restore on Shortcuts page', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('tab', { name: 'Phím tắt' }));
+    const doubleShift = await screen.findByRole('radio', { name: 'Đúp Shift' });
+    await user.click(doubleShift);
+    expect(doubleShift).toHaveAttribute('aria-checked', 'true');
+
+    const escSwitch = screen.getByRole('switch', { name: 'Esc trả lại chữ gốc' });
+    expect(escSwitch).toHaveAttribute('aria-checked', 'true');
+    await user.click(escSwitch);
+    expect(escSwitch).toHaveAttribute('aria-checked', 'false');
+
+    const snap = await bridge.getSnapshot();
+    expect(snap.config.toggle_shortcut).toBe('double_shift');
+    expect(snap.config.esc_restore).toBe(false);
+  });
+
+  it('supports adding, duplicate rejection, editing, toggling, deleting, undoing and empty state on Exceptions page', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('tab', { name: 'Từ ngoại lệ' }));
+    expect(await screen.findByText('rust')).toBeInTheDocument();
+
+    // Không cho thêm trùng
+    await user.click(screen.getByRole('button', { name: 'Thêm ngoại lệ' }));
+    await user.type(screen.getByLabelText(/Từ cần cố định/), 'RUST');
+    await user.click(screen.getByRole('button', { name: 'Thêm' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('đã có trong danh sách ngoại lệ');
+
+    // Thêm từ mới
+    await user.clear(screen.getByLabelText(/Từ cần cố định/));
+    await user.type(screen.getByLabelText(/Từ cần cố định/), 'param');
+    await user.click(screen.getByRole('button', { name: 'Thêm' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByText('param')).toBeInTheDocument();
+
+    // Sửa sang Ra tiếng Việt
+    await user.click(screen.getByRole('button', { name: 'Sửa param' }));
+    await user.click(screen.getByRole('radio', { name: 'Ra tiếng Việt' }));
+    await user.click(screen.getByRole('button', { name: 'Cập nhật' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Tắt rồi xoá + Hoàn tác
+    await user.click(screen.getByRole('switch', { name: 'Bật ngoại lệ param' }));
+    await user.click(screen.getByRole('button', { name: 'Xoá param' }));
+    expect(screen.queryByText('param')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Hoàn tác' }));
+    expect(await screen.findByText('param')).toBeInTheDocument();
+
+    // Xoá hết -> trạng thái trống
+    for (const w of ['param', 'rust', 'more']) {
+      await user.click(screen.getByRole('button', { name: `Xoá ${w}` }));
+    }
+    expect(await screen.findByText('Chưa có từ ngoại lệ nào')).toBeInTheDocument();
+  });
+
+  it('supports toggling per-app memory, switching V/E, undoing and clearing all on Apps page', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('tab', { name: 'Ứng dụng' }));
+    const rememberSwitch = await screen.findByRole('switch', {
+      name: 'Nhớ Anh / Việt theo ứng dụng',
+    });
+    expect(rememberSwitch).toHaveAttribute('aria-checked', 'false');
+    await user.click(rememberSwitch);
+    expect(rememberSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // Xoá một ứng dụng và hoàn tác
+    await user.click(screen.getByRole('button', { name: 'Xoá Notes' }));
+    expect(screen.queryByText('Notes')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Hoàn tác' }));
+    expect(await screen.findByText('Notes')).toBeInTheDocument();
+
+    // Xoá tất cả với hộp thoại xác nhận
+    await user.click(screen.getByRole('button', { name: 'Xoá tất cả' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Xoá tất cả ứng dụng đã nhớ?');
+    await user.click(
+      screen.getAllByRole('button', { name: 'Xoá tất cả' }).find((b) => dialog.contains(b))!,
+    );
+    expect(await screen.findByText('Chưa có ứng dụng nào được ghi nhớ')).toBeInTheDocument();
+  });
+
+  it('renders live errors and action buttons on Status page', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    bridge.setDevStatus({
+      accessibility_trusted: false,
+      external_ime: true,
+      disabled_by_timeout: true,
+      autostart_pending_approval: true,
+    });
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('tab', { name: 'Trạng thái' }));
+    expect(await screen.findByText('Thiếu quyền')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Mở Trợ năng' }));
+    expect(bridge.lastOpenedPane).toBe('accessibility');
+
+    await user.click(screen.getByRole('button', { name: 'Mở Bàn phím' }));
+    expect(bridge.lastOpenedPane).toBe('keyboard');
+
+    await user.click(screen.getByRole('button', { name: 'Mở Mục đăng nhập' }));
+    expect(bridge.lastOpenedPane).toBe('login_items');
+
+    await user.click(screen.getByRole('button', { name: 'Bật lại' }));
+    expect(screen.queryByText('Tạm tắt')).not.toBeInTheDocument();
+  });
+
+  it('renders version, privacy notice, fixed external links and notices dialog on About page', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos', '0.1.0');
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('tab', { name: 'Giới thiệu' }));
+    expect(await screen.findByText('Phiên bản 0.1.0')).toBeInTheDocument();
+    expect(screen.getByText('Không lưu và không gửi những gì bạn gõ.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Mở xone.vn' }));
+    expect(bridge.lastOpenedLink).toBe('website');
+    await user.click(screen.getByRole('button', { name: 'Mở GitHub' }));
+    expect(bridge.lastOpenedLink).toBe('github');
+
+    await user.click(screen.getByRole('button', { name: 'Xem danh sách' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('SCOWL');
+  });
+
+  it('opens TryPad modal with plain textarea and shows notice when engine paused', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    bridge.setDevStatus({ accessibility_trusted: false });
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('button', { name: 'Gõ thử' }));
+    const textarea = await screen.findByRole('textbox', { name: /Gõ trực tiếp/ });
+    expect(textarea).toHaveValue('');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Chưa có quyền Trợ năng');
+
+    await user.type(textarea, 'tieengs vieetj');
+    expect(textarea).toHaveValue('tieengs vieetj');
+    await user.click(screen.getByRole('button', { name: 'Xoá nội dung' }));
+    expect(textarea).toHaveValue('');
   });
 });

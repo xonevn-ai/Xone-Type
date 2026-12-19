@@ -9,16 +9,27 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  AppStateItem,
   EngineConfigState,
+  ExternalLinkKey,
   OsKind,
   PageId,
   SettingsBridge,
   SettingsSnapshot,
   SnippetItem,
+  SystemPaneKey,
   ThemeMode,
+  WordExceptionItem,
+  WordWinner,
 } from './bridge/types';
+import { AboutPage } from './pages/AboutPage';
+import { AppsPage } from './pages/AppsPage';
+import { ExceptionsPage } from './pages/ExceptionsPage';
 import { GeneralPage } from './pages/GeneralPage';
+import { ShortcutsPage } from './pages/ShortcutsPage';
 import { SnippetsPage } from './pages/SnippetsPage';
+import { StatusPage } from './pages/StatusPage';
+import { TryPadDialog } from './pages/TryPadDialog';
 import { Banner } from './ui/Banner';
 import { Button } from './ui/Button';
 import { EmptyState } from './ui/EmptyState';
@@ -70,8 +81,6 @@ const ALL_NAV_ITEMS: SidebarItem[] = [
   },
 ];
 
-const READY_PAGE_IDS: ReadonlySet<PageId> = new Set<PageId>(['general', 'snippets']);
-
 function detectSystemTheme(): ThemeMode {
   if (
     typeof window !== 'undefined' &&
@@ -88,9 +97,7 @@ interface AppProps {
   initialOs?: OsKind;
   initialTheme?: ThemeMode;
   initialPage?: PageId;
-  showAllPages?: boolean;
   devToolbar?: ReactNode;
-  renderPlaceholder?: (label: string) => ReactNode;
 }
 
 export function App({
@@ -98,18 +105,15 @@ export function App({
   initialOs = 'macos',
   initialTheme,
   initialPage = 'general',
-  showAllPages = false,
   devToolbar,
-  renderPlaceholder,
 }: AppProps) {
-  const navItems = showAllPages
-    ? ALL_NAV_ITEMS
-    : ALL_NAV_ITEMS.filter((item) => READY_PAGE_IDS.has(item.id));
+  const navItems = ALL_NAV_ITEMS;
 
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [tryPadOpen, setTryPadOpen] = useState(false);
   const [activePage, setActivePage] = useState<PageId>(() =>
     navItems.some((i) => i.id === initialPage) ? initialPage : 'general',
   );
@@ -254,6 +258,174 @@ export function App({
     }
   };
 
+  const handleAddException = async (word: string, winner: WordWinner) => {
+    setActionError(null);
+    const created = await bridge.addException(word, winner);
+    setSnapshot((curr) =>
+      curr && !curr.exceptions.some((e) => e.id === created.id)
+        ? { ...curr, exceptions: [created, ...curr.exceptions] }
+        : curr,
+    );
+  };
+
+  const handleUpdateException = async (id: string, word: string, winner: WordWinner) => {
+    setActionError(null);
+    const updated = await bridge.updateException(id, word, winner);
+    setSnapshot((curr) =>
+      curr
+        ? {
+            ...curr,
+            exceptions: curr.exceptions.map((e) => (e.id === id ? updated : e)),
+          }
+        : curr,
+    );
+  };
+
+  const handleToggleException = async (id: string, enabled: boolean) => {
+    setActionError(null);
+    try {
+      const updated = await bridge.toggleException(id, enabled);
+      setSnapshot((curr) =>
+        curr
+          ? {
+              ...curr,
+              exceptions: curr.exceptions.map((e) => (e.id === id ? updated : e)),
+            }
+          : curr,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể cập nhật từ ngoại lệ.');
+    }
+  };
+
+  const handleRemoveException = async (item: WordExceptionItem) => {
+    setActionError(null);
+    try {
+      await bridge.removeException(item.id);
+      setSnapshot((curr) =>
+        curr
+          ? { ...curr, exceptions: curr.exceptions.filter((e) => e.id !== item.id) }
+          : curr,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể xoá từ ngoại lệ.');
+      throw err;
+    }
+  };
+
+  const handleUndoRemoveException = async (item: WordExceptionItem, index: number) => {
+    setActionError(null);
+    try {
+      const restored = await bridge.restoreException(item, index);
+      setSnapshot((curr) => {
+        if (!curr || curr.exceptions.some((e) => e.id === restored.id)) return curr;
+        const next = [...curr.exceptions];
+        const insertAt = Math.max(0, Math.min(index, next.length));
+        next.splice(insertAt, 0, restored);
+        return { ...curr, exceptions: next };
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể hoàn tác.');
+      throw err;
+    }
+  };
+
+  const handleSetAppEnabled = async (appId: string, enabled: boolean) => {
+    setActionError(null);
+    try {
+      const updated = await bridge.setAppState(appId, enabled);
+      setSnapshot((curr) =>
+        curr
+          ? {
+              ...curr,
+              apps: curr.apps.map((a) => (a.app_id === appId ? updated : a)),
+            }
+          : curr,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể cập nhật ứng dụng.');
+    }
+  };
+
+  const handleRemoveApp = async (item: AppStateItem) => {
+    setActionError(null);
+    try {
+      await bridge.removeAppState(item.app_id);
+      setSnapshot((curr) =>
+        curr ? { ...curr, apps: curr.apps.filter((a) => a.app_id !== item.app_id) } : curr,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể xoá ứng dụng.');
+      throw err;
+    }
+  };
+
+  const handleUndoRemoveApp = async (item: AppStateItem, index: number) => {
+    setActionError(null);
+    try {
+      const restored = await bridge.restoreAppState(item, index);
+      setSnapshot((curr) => {
+        if (!curr || curr.apps.some((a) => a.app_id === restored.app_id)) return curr;
+        const next = [...curr.apps];
+        const insertAt = Math.max(0, Math.min(index, next.length));
+        next.splice(insertAt, 0, restored);
+        return { ...curr, apps: next };
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể hoàn tác.');
+      throw err;
+    }
+  };
+
+  const handleClearApps = async () => {
+    setActionError(null);
+    try {
+      await bridge.clearAppStates();
+      setSnapshot((curr) => (curr ? { ...curr, apps: [] } : curr));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể xoá danh sách ứng dụng.');
+      throw err;
+    }
+  };
+
+  const handleRefreshStatus = async () => {
+    setActionError(null);
+    try {
+      const next = await bridge.reloadFromAgent();
+      setSnapshot(next);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể làm mới trạng thái.');
+    }
+  };
+
+  const handleReenableAgent = async () => {
+    setActionError(null);
+    try {
+      await bridge.setAgentEnabled(true);
+      await handleRefreshStatus();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể bật lại bộ gõ.');
+    }
+  };
+
+  const handleOpenLink = async (key: ExternalLinkKey) => {
+    setActionError(null);
+    try {
+      await bridge.openExternalLink(key);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể mở liên kết.');
+    }
+  };
+
+  const handleOpenPane = async (pane: SystemPaneKey) => {
+    setActionError(null);
+    try {
+      await bridge.openSystemPane(pane);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể mở Cài đặt hệ thống.');
+    }
+  };
+
   const activeNavItem = navItems.find((i) => i.id === activePage) ?? navItems[0];
   const methodLabel = snapshot?.config.method === 'vni' ? 'VNI' : 'Telex';
   const statusLabel = snapshot
@@ -270,6 +442,8 @@ export function App({
         <Window
           title={activeNavItem.label}
           activePageId={activeNavItem.id}
+          showTryPad={Boolean(snapshot && !loading && !loadError)}
+          onOpenTryPad={() => setTryPadOpen(true)}
           sidebar={
             <Sidebar
               items={navItems}
@@ -303,6 +477,11 @@ export function App({
               osLabel={snapshot.osLabel}
               onUpdate={(patch) => void handleUpdateConfig(patch)}
             />
+          ) : activePage === 'shortcuts' ? (
+            <ShortcutsPage
+              config={snapshot.config}
+              onUpdate={(patch) => void handleUpdateConfig(patch)}
+            />
           ) : activePage === 'snippets' ? (
             <SnippetsPage
               enabled={snapshot.config.enable_macros}
@@ -314,11 +493,53 @@ export function App({
               onRemove={handleRemoveSnippet}
               onUndoRemove={handleUndoRemoveSnippet}
             />
-          ) : showAllPages && renderPlaceholder ? (
-            renderPlaceholder(activeNavItem.label)
-          ) : null}
+          ) : activePage === 'exceptions' ? (
+            <ExceptionsPage
+              exceptions={snapshot.exceptions}
+              onAdd={handleAddException}
+              onUpdate={handleUpdateException}
+              onToggleItem={handleToggleException}
+              onRemove={handleRemoveException}
+              onUndoRemove={handleUndoRemoveException}
+            />
+          ) : activePage === 'apps' ? (
+            <AppsPage
+              rememberAppState={snapshot.config.remember_app_state}
+              apps={snapshot.apps}
+              onToggleRemember={(remember_app_state) =>
+                void handleUpdateConfig({ remember_app_state })
+              }
+              onSetAppEnabled={handleSetAppEnabled}
+              onRemoveApp={handleRemoveApp}
+              onUndoRemoveApp={handleUndoRemoveApp}
+              onClearApps={handleClearApps}
+            />
+          ) : activePage === 'status' ? (
+            <StatusPage
+              config={snapshot.config}
+              status={snapshot.status}
+              onRefresh={handleRefreshStatus}
+              onReenableAgent={handleReenableAgent}
+              onOpenPane={handleOpenPane}
+            />
+          ) : (
+            <AboutPage
+              version={snapshot.version}
+              thirdPartyNotices={snapshot.thirdPartyNotices}
+              onOpenLink={handleOpenLink}
+            />
+          )}
         </Window>
       </div>
+
+      {snapshot && (
+        <TryPadDialog
+          open={tryPadOpen}
+          config={snapshot.config}
+          status={snapshot.status}
+          onClose={() => setTryPadOpen(false)}
+        />
+      )}
     </div>
   );
 }
