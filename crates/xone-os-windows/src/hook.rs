@@ -26,10 +26,10 @@ use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWI
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-    UnhookWindowsHookEx, EVENT_SYSTEM_FOREGROUND, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_TIMER,
-    WM_XBUTTONDOWN,
+    UnhookWindowsHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, HC_ACTION, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_RBUTTONDOWN, WM_TIMER, WM_XBUTTONDOWN,
 };
 
 use xone_ime_core::EngineConfig;
@@ -38,6 +38,7 @@ use zeroize::Zeroizing;
 
 use crate::gate::{Gate, GateState};
 use crate::keys::{classify_vk, KeyClass, MenuTap, ModState, VK_E, VK_PACKET, VK_PROBE};
+use crate::password;
 use crate::plan::{dangling_ups, plan_replace_with, Step, Strategy, Stroke};
 use crate::stats::{CallbackStats, LatencyRing};
 use crate::sys::{
@@ -76,6 +77,8 @@ pub enum HookNotice {
     },
     /// Cửa sổ đang dùng chuyển sang/ra ngôn ngữ nhập có bộ gõ riêng (XONE tạm dừng/chạy lại).
     ExternalImeChanged(bool),
+    /// Tiêu điểm vào/ra ô mật khẩu (XONE cho phím đi thẳng khi ở ô mật khẩu).
+    PasswordField(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +145,8 @@ struct Shared {
     /// 0 = tự chọn theo ứng dụng, 1 = luôn ký tự tạm, 2 = luôn xoá lùi rồi chèn.
     strategy: AtomicU32,
     injector: mpsc::Sender<Job>,
+    /// Báo luồng `xone-uia` kiểm lại ô đang có tiêu điểm.
+    focus_tx: mpsc::Sender<password::Signal>,
     on_notice: Box<dyn Fn(HookNotice) + Send + Sync>,
 }
 
@@ -570,11 +575,26 @@ unsafe extern "system" fn foreground_proc(
     _time: u32,
 ) {
     let Some(shared) = active() else { return };
+    let _ = shared.focus_tx.send(password::Signal::FocusChanged);
     let app_id = process_name_of(Window::from_raw(hwnd));
     lock_recover(&shared.local).dead_pending = false;
     let action = lock_session(&shared.session).handle(SessionEvent::FocusChanged { app_id });
     if let SessionAction::ToggledEnabled(on) = action {
         (shared.on_notice)(HookNotice::ToggledEnabled(on));
+    }
+}
+
+unsafe extern "system" fn focus_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if let Some(shared) = active() {
+        let _ = shared.focus_tx.send(password::Signal::FocusChanged);
     }
 }
 
@@ -694,6 +714,7 @@ impl WindowsHook {
         on_notice: Box<dyn Fn(HookNotice) + Send + Sync>,
     ) -> Result<Self, &'static str> {
         let (inject_tx, inject_rx) = mpsc::channel::<Job>();
+        let (focus_tx, focus_rx) = mpsc::channel::<password::Signal>();
         let shared = Arc::new(Shared {
             session: Mutex::new(Session::new(cfg)),
             local: Mutex::new(Local {
@@ -720,6 +741,7 @@ impl WindowsHook {
             fault_injector_sleep_ms: AtomicU32::new(0),
             strategy: AtomicU32::new(0),
             injector: inject_tx,
+            focus_tx,
             on_notice,
         });
         let raw = Arc::into_raw(Arc::clone(&shared));
@@ -751,6 +773,24 @@ impl WindowsHook {
             .is_err()
         {
             return fail("Không tạo được luồng chèn");
+        }
+
+        // Luồng UIA nhận biết ô mật khẩu; thoát khi nhận Signal::Stop hoặc kênh đóng.
+        let weak = Arc::downgrade(&shared);
+        if thread::Builder::new()
+            .name("xone-uia".into())
+            .spawn(move || {
+                password::run(focus_rx, |is_password| {
+                    if let Some(shared) = weak.upgrade() {
+                        lock_session(&shared.session)
+                            .handle(SessionEvent::SecureInputChanged(is_password));
+                        (shared.on_notice)(HookNotice::PasswordField(is_password));
+                    }
+                })
+            })
+            .is_err()
+        {
+            return fail("Không tạo được luồng UIA");
         }
 
         let (tx, rx) = mpsc::channel::<Result<u32, &'static str>>();
@@ -902,6 +942,16 @@ fn hook_thread(shared: Arc<Shared>, tx: mpsc::Sender<Result<u32, &'static str>>)
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
+        let focus_event = SetWinEventHook(
+            EVENT_OBJECT_FOCUS,
+            EVENT_OBJECT_FOCUS,
+            null_mut(),
+            Some(focus_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let _ = shared.focus_tx.send(password::Signal::FocusChanged);
         let timer = SetTimer(null_mut(), 0, LIVENESS_TICK_MS, None);
         // Báo ứng dụng đang dùng lúc khởi động.
         let app_id = process_name_of(foreground_window());
@@ -933,8 +983,10 @@ fn hook_thread(shared: Arc<Shared>, tx: mpsc::Sender<Result<u32, &'static str>>)
         if timer != 0 {
             KillTimer(null_mut(), timer);
         }
-        if !win_event.is_null() {
-            UnhookWinEvent(win_event);
+        for h in [win_event, focus_event] {
+            if !h.is_null() {
+                UnhookWinEvent(h);
+            }
         }
         uninstall_hooks(&shared);
     }
@@ -942,6 +994,12 @@ fn hook_thread(shared: Arc<Shared>, tx: mpsc::Sender<Result<u32, &'static str>>)
 
 impl Drop for WindowsHook {
     fn drop(&mut self) {
+        // Chờ mọi nét đã chèn đi qua hook (tối đa 300 ms) để không phím nào kẹt khi thoát.
+        let t = Instant::now();
+        while self.outstanding() > 0 && t.elapsed() < Duration::from_millis(300) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.shared.focus_tx.send(password::Signal::Stop);
         // SAFETY: luồng hook còn sống tới khi nhận WM_XONE_STOP.
         unsafe { PostThreadMessageW(self.thread_id, WM_XONE_STOP, 0, 0) };
         if let Some(h) = self.thread.take() {

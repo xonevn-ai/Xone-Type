@@ -16,6 +16,8 @@ pub mod compat;
 #[cfg(windows)]
 pub mod hook;
 #[cfg(windows)]
+pub mod password;
+#[cfg(windows)]
 pub mod sys;
 
 /// Dấu trong `dwExtraInfo` của mọi sự kiện do XONE Type chèn ("XONETYPE").

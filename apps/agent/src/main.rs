@@ -71,7 +71,8 @@ mod desktop {
 
     #[cfg(target_os = "windows")]
     use xone_os_windows::compat::{
-        frontmost_app, is_keyboard_layout_active, TapNotice, WindowsTap as MacOsTap,
+        frontmost_app, is_keyboard_layout_active, open_keyboard_settings, TapNotice,
+        WindowsTap as MacOsTap,
     };
 
     use crate::icon::{build_tray_icon, TrayBadge};
@@ -105,7 +106,7 @@ mod desktop {
     fn is_keyboard_layout_active() -> bool {
         true
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn open_keyboard_settings() {}
     #[cfg(not(target_os = "macos"))]
     fn register_input_source_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
@@ -1464,8 +1465,13 @@ mod desktop {
 
         let menu = Menu::new();
         let _ = menu.append(&item_enabled);
-        let _ = menu.append(&item_emoji_picker);
-        let _ = menu.append(&item_settings);
+        // Windows chưa có bảng emoji, cửa sổ Cài đặt (mốc C), quyền Trợ năng và Secure Input:
+        // ẩn đi thay vì để nút bấm không chạy.
+        #[cfg(target_os = "macos")]
+        {
+            let _ = menu.append(&item_emoji_picker);
+            let _ = menu.append(&item_settings);
+        }
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_telex);
         let _ = menu.append(&item_vni);
@@ -1473,8 +1479,11 @@ mod desktop {
         let _ = menu.append(&item_modern);
         let _ = menu.append(&item_trad);
         let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&item_permission);
-        let _ = menu.append(&item_secure);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = menu.append(&item_permission);
+            let _ = menu.append(&item_secure);
+        }
         let _ = menu.append(&item_input_source);
         let _ = menu.append(&item_config_warning);
         let _ = menu.append(&PredefinedMenuItem::separator());

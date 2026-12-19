@@ -31,7 +31,9 @@ impl WindowsTap {
                 HookNotice::OpenEmojiPicker => on_notice(TapNotice::OpenEmojiPicker),
                 // Hook tự gắn lại; trạng thái bộ gõ ngoài agent tự đọc mỗi giây
                 // (`is_keyboard_layout_active`) để đổi icon.
-                HookNotice::Reinstalled { .. } | HookNotice::ExternalImeChanged(_) => {}
+                HookNotice::Reinstalled { .. }
+                | HookNotice::ExternalImeChanged(_)
+                | HookNotice::PasswordField(_) => {}
             }),
         )?;
         Ok(Self { hook })
@@ -105,6 +107,42 @@ impl WindowsTap {
 /// Windows, CJK): agent hiện trạng thái tạm dừng.
 pub fn is_keyboard_layout_active() -> bool {
     !crate::sys::foreground_layout().is_external_ime()
+}
+
+/// Mở trang Bàn phím trong Cài đặt Windows (đổi ngôn ngữ nhập về ENG khi đang dùng bộ gõ khác).
+pub fn open_keyboard_settings() {
+    let _ = std::process::Command::new("explorer.exe")
+        .arg("ms-settings:keyboard")
+        .spawn();
+}
+
+/// Thanh tác vụ đang dùng giao diện sáng (`SystemUsesLightTheme` = 1). Không đọc được thì coi là
+/// tối, giá trị mặc định của Windows 11.
+pub fn taskbar_uses_light_theme() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let key: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: Vec<u16> = "SystemUsesLightTheme"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data: u32 = 0;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: chuỗi kết thúc bằng 0; bộ đệm là biến cục bộ đúng kích thước.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut data as *mut u32 as *mut core::ffi::c_void,
+            &mut len,
+        )
+    };
+    rc == 0 && data == 1
 }
 
 /// Ứng dụng đang dùng: (tên tệp chạy chữ thường, pid).

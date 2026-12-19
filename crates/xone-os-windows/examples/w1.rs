@@ -6,6 +6,8 @@
 //!         (--text "<chuỗi Telex>" | --corpus <số từ>) [--runs R] [--readback select|excel]
 //!         [--prefocus ctrl-l]   (ô địa chỉ trình duyệt)
 //!         [--strategy placeholder|backspace]  (mặc định: tự chọn theo ứng dụng)
+//!         [--no-hook]  (chỉ phát phím + đọc lại; agent XONE đang chạy làm phần gõ)
+//!         [--expect "<chữ kỳ vọng>"] [--prefocus ctrl-shift|tab|f5|ctrl-l]
 //! cargo run --release -p xone-os-windows --example w1 -- slow  --focus <tiêu đề> (--ms N | --unhook)
 //! cargo run --release -p xone-os-windows --example w1 -- stress --focus <tiêu đề>   (A3)
 //! cargo run --release -p xone-os-windows --example w1 -- mousegen --secs 20          (A4)
@@ -75,6 +77,8 @@ mod win {
     const VK_UP: u16 = 0x26;
     const VK_DELETE: u16 = 0x2E;
     const VK_F5: u16 = 0x74;
+    const VK_LEFT: u16 = 0x25;
+    const VK_RIGHT: u16 = 0x27;
     const VK_TAB: u16 = 0x09;
     const VK_END: u16 = 0x23;
     const VK_MENU: u16 = 0x12;
@@ -185,6 +189,7 @@ mod win {
                 }
                 HookNotice::ToggledEnabled(on) => eprintln!("[w1] bật/tắt tiếng Việt: {on}"),
                 HookNotice::OpenEmojiPicker => eprintln!("[w1] mở bảng emoji"),
+                HookNotice::PasswordField(on) => eprintln!("[w1] ô mật khẩu: {on}"),
                 HookNotice::ExternalImeChanged(on) => {
                     eprintln!("[w1] bộ gõ khác của Windows đang bật, XONE tạm dừng: {on}")
                 }
@@ -321,6 +326,10 @@ mod win {
         let per_char = Duration::from_millis(60_000 / (wpm as u64 * 5));
         let hold = per_char / 3;
         let hkl = foreground_layout();
+        // `{LEFT}`/`{RIGHT}`: phím mũi tên (thử xoá bộ đệm khi di chuyển con trỏ).
+        let text = text
+            .replace("{LEFT}", "\u{E001}")
+            .replace("{RIGHT}", "\u{E002}");
         for (i, ch) in text.chars().enumerate() {
             let fg = foreground_window();
             if fg != target {
@@ -328,6 +337,15 @@ mod win {
                     "mất tiêu điểm ở ký tự #{i}, cửa sổ đang dùng thuộc '{}'",
                     process_name_of(fg)
                 ));
+            }
+            if let Some(vk) = match ch {
+                '\u{E001}' => Some(VK_LEFT),
+                '\u{E002}' => Some(VK_RIGHT),
+                _ => None,
+            } {
+                tap(vk, hold);
+                sleep(per_char);
+                continue;
             }
             let code = unsafe { VkKeyScanExW(ch as u16, hkl.raw()) };
             assert!(code != -1, "bố cục hiện tại không gõ được ký tự thử");
@@ -477,14 +495,23 @@ mod win {
         let mode = arg(args, "--readback").unwrap_or_else(|| "select".into());
 
         let reinstalls = Arc::new(AtomicU64::new(0));
-        let hook = start_hook(Arc::clone(&reinstalls));
-        match arg(args, "--strategy").as_deref() {
-            Some("placeholder") => hook.set_strategy(Some(Strategy::PlaceholderThenBackspace)),
-            Some("backspace") => hook.set_strategy(Some(Strategy::BackspaceThenInsert)),
-            _ => {}
+        // --no-hook: chỉ phát phím và đọc lại, để một agent XONE đang chạy làm phần gõ.
+        let hook = if args.iter().any(|a| a == "--no-hook") {
+            None
+        } else {
+            Some(start_hook(Arc::clone(&reinstalls)))
+        };
+        if let Some(h) = &hook {
+            match arg(args, "--strategy").as_deref() {
+                Some("placeholder") => h.set_strategy(Some(Strategy::PlaceholderThenBackspace)),
+                Some("backspace") => h.set_strategy(Some(Strategy::BackspaceThenInsert)),
+                _ => {}
+            }
         }
         let profile = args.iter().any(|a| a == "--profile");
-        hook.set_profiling(profile);
+        if let Some(h) = &hook {
+            h.set_profiling(profile);
+        }
         let hwnd = focus_window(&focus);
         let app_id = process_name_of(hwnd);
         let saved_clip = clipboard_text();
@@ -496,6 +523,9 @@ mod win {
                 None => arg(args, "--text").unwrap_or_else(|| SENTENCE.to_string()),
             };
             let mut expected = expected_for(&input, &app_id);
+            if let Some(e) = arg(args, "--expect") {
+                expected = e;
+            }
             if let Some(around) = arg(args, "--around") {
                 let (left, right) = around.split_once('|').expect("--around \"TRÁI|PHẢI\"");
                 expected = format!("{left}{expected}{right}");
@@ -505,6 +535,33 @@ mod win {
             }
             match arg(args, "--prefocus").as_deref() {
                 Some("ctrl-l") => chord(VK_CONTROL, b'L' as u16),
+                Some("ctrl-shift") => {
+                    // Nhấn rồi thả Ctrl+Shift, không phím nào xen vào: đổi Việt/Anh.
+                    send_vk(VK_CONTROL, false, 0);
+                    sleep(Duration::from_millis(30));
+                    send_vk(VK_SHIFT, false, 0);
+                    sleep(Duration::from_millis(30));
+                    send_vk(VK_SHIFT, true, 0);
+                    sleep(Duration::from_millis(30));
+                    send_vk(VK_CONTROL, true, 0);
+                    sleep(Duration::from_millis(300));
+                }
+                Some("ctrl-shift-a") => {
+                    // Ctrl+Shift có phím khác xen vào: KHÔNG được đổi Việt/Anh.
+                    send_vk(VK_CONTROL, false, 0);
+                    sleep(Duration::from_millis(30));
+                    send_vk(VK_SHIFT, false, 0);
+                    sleep(Duration::from_millis(30));
+                    tap(b'A' as u16, Duration::from_millis(30));
+                    send_vk(VK_SHIFT, true, 0);
+                    sleep(Duration::from_millis(30));
+                    send_vk(VK_CONTROL, true, 0);
+                    sleep(Duration::from_millis(300));
+                }
+                Some("tab") => {
+                    tap(VK_TAB, Duration::from_millis(30));
+                    sleep(Duration::from_millis(300));
+                }
                 Some("f5") => {
                     // Tải lại trang: trang tự đặt văn bản có sẵn, con trỏ, rồi đổi tiêu đề. Chờ
                     // tiêu đề đổi để không gõ khi trang còn đang tải.
@@ -529,15 +586,20 @@ mod win {
             } else if !args.iter().any(|a| a == "--no-clear") {
                 clear_field(&mode);
             }
-            hook.reset_stats();
+            if let Some(h) = &hook {
+                h.reset_stats();
+            }
             let t0 = Instant::now();
             if let Err(why) = type_text(&input, wpm, hwnd) {
                 println!("[w1] lượt={run}/{runs} BỊ GIÁN ĐOẠN: {why}. Dừng, không tính lượt này.");
                 break;
             }
             let secs = t0.elapsed().as_secs_f64();
-            let stats = hook.callback_stats();
-            let inject = hook.inject_stats();
+            let stats = hook
+                .as_ref()
+                .map(|h| h.callback_stats())
+                .unwrap_or_default();
+            let inject = hook.as_ref().map(|h| h.inject_stats()).unwrap_or_default();
             sleep(Duration::from_millis(500));
             let actual = normalize(&readback(&mode));
             // So từng mã ký tự (so chuỗi Rust là so từng code point) và đếm riêng U+202F.
@@ -576,13 +638,16 @@ mod win {
             );
             println!(
                 "[w1] cổng: phím_đi_thẳng_do_sự_cố={} nét_còn_chờ={}",
-                hook.bypass_count(),
-                hook.outstanding()
+                hook.as_ref().map_or(0, |h| h.bypass_count()),
+                hook.as_ref().map_or(0, |h| h.outstanding())
             );
             println!("[w1] {}", fmt_stats(stats));
             println!("[w1] luồng chèn, mỗi SendInput: {}", fmt_stats(inject));
             if profile {
-                for (name, st) in PROFILE_PARTS.iter().zip(hook.profile_stats()) {
+                for (name, st) in PROFILE_PARTS
+                    .iter()
+                    .zip(hook.as_ref().map(|h| h.profile_stats()).unwrap_or_default())
+                {
                     println!("[w1]   phần '{name}': {}", fmt_stats(st));
                 }
             }
@@ -605,7 +670,7 @@ mod win {
                 }
             }
         }
-        let (sent, seen) = hook.probe_counts();
+        let (sent, seen) = hook.as_ref().map_or((0, 0), |h| h.probe_counts());
         println!(
             "[w1] tổng lượt sai={fails} gắn_lại_hook={} dò={sent}/{seen}",
             reinstalls.load(Ordering::Acquire)
