@@ -4,6 +4,7 @@ import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { MemorySettingsBridge } from '../bridge/memoryBridge';
+import { PickerWindow } from './PickerWindow';
 
 describe('General and Snippets pages', () => {
   it('shows loading state and handles load error with retry', async () => {
@@ -363,5 +364,82 @@ describe('General and Snippets pages', () => {
     await user.click(screen.getByRole('tab', { name: 'Trạng thái' }));
     expect(await screen.findAllByText('Chưa kiểm tra')).toHaveLength(4);
     expect(screen.queryByText('Ổn định')).not.toBeInTheDocument();
+  });
+
+  it('cho phép đổi phím tắt mở bảng emoji và bật/tắt, tra mã :ten trên Gõ tắt', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    await user.click(screen.getByRole('tab', { name: 'Phím tắt' }));
+    const ctrlShiftE = await screen.findByRole('radio', { name: '⌃⇧E' });
+    await user.click(ctrlShiftE);
+    expect(ctrlShiftE).toHaveAttribute('aria-checked', 'true');
+    expect((await bridge.getSnapshot()).config.picker_shortcut).toBe('ctrl_shift_e');
+
+    await user.click(screen.getByRole('tab', { name: 'Gõ tắt' }));
+    const emojiToggle = await screen.findByRole('switch', { name: 'Gõ emoji bằng dấu hai chấm' });
+    expect(emojiToggle).toHaveAttribute('aria-checked', 'true');
+    await user.click(emojiToggle);
+    expect(emojiToggle).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(screen.getByRole('radio', { name: /Mã emoji/ }));
+    expect(await screen.findByText(':tim')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Tìm mã emoji'), 'pho');
+    expect(screen.getByText(':pho')).toBeInTheDocument();
+    expect(screen.queryByText(':tim')).not.toBeInTheDocument();
+  });
+
+  it('bảng chọn emoji đặt con trỏ vào ô tìm, tìm có/không dấu, màu da, phím Enter/Esc và Hay dùng', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    const { container } = render(<PickerWindow bridge={bridge} initialTheme="light" />);
+
+    const search = await screen.findByRole('textbox', { name: 'Tìm emoji và ký hiệu' });
+    await waitFor(() => expect(search).toHaveFocus());
+
+    // Tìm có dấu và không dấu đều ra kết quả
+    await user.type(search, 'phở');
+    expect(await screen.findByRole('button', { name: /bát mì/ })).toBeInTheDocument();
+    await user.clear(search);
+    await user.type(search, 'pho');
+    expect(await screen.findByRole('button', { name: /bát mì/ })).toBeInTheDocument();
+
+    // Tìm tiếng Anh
+    await user.clear(search);
+    await user.type(search, 'love');
+    expect(await screen.findByRole('button', { name: /trái tim màu đỏ/ })).toBeInTheDocument();
+
+    // Chọn màu da và nhấn Enter để chèn
+    await user.click(screen.getByRole('radio', { name: 'Màu da Sáng' }));
+    await user.clear(search);
+    await user.type(search, 'chao');
+    expect(await screen.findByRole('button', { name: /vẫy tay chào/ })).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(bridge.insertedSymbols.length).toBe(1));
+    expect(bridge.insertedSymbols[0]).toEqual({
+      id: 'u_1f44b',
+      glyph: '👋🏻',
+      skinTone: 1,
+    });
+
+    // Chuyển sang nhóm Hay dùng và xoá
+    await user.click(screen.getByRole('tab', { name: 'Hay dùng' }));
+    expect(await screen.findByText(/Đã dùng gần đây \(1\/32\)/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Xoá hay dùng' }));
+    expect(await screen.findByText('Chưa có biểu tượng hay dùng')).toBeInTheDocument();
+
+    // Nhấn Esc đóng bảng và báo dismiss
+    await user.click(search);
+    await user.keyboard('{Escape}');
+    expect(bridge.pickerDismissCount).toBe(1);
+
+    // Báo lý do khi Secure Input đang bật
+    bridge.setDevStatus({ secure_input: true });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Secure Input');
+
+    const audit = await axe.run(container);
+    expect(audit.violations).toEqual([]);
   });
 });

@@ -2,12 +2,14 @@ import { useMemo, useState } from 'react';
 import { App } from '../App';
 import { MemorySettingsBridge } from '../bridge/memoryBridge';
 import type { OsKind, PageId, ThemeMode } from '../bridge/types';
+import { PickerWindow } from '../pages/PickerWindow';
 import { DevToolbar } from './DevToolbar';
 
 function getInitialDevParams(): {
   os: OsKind;
   theme: ThemeMode;
   page: PageId;
+  view: 'settings' | 'picker';
 } {
   const prefersDark =
     typeof window !== 'undefined' &&
@@ -15,13 +17,14 @@ function getInitialDevParams(): {
     window.matchMedia('(prefers-color-scheme: dark)').matches;
 
   if (typeof window === 'undefined') {
-    return { os: 'macos', theme: prefersDark ? 'dark' : 'light', page: 'general' };
+    return { os: 'macos', theme: prefersDark ? 'dark' : 'light', page: 'general', view: 'settings' };
   }
 
   const params = new URLSearchParams(window.location.search);
   const osParam = params.get('os');
   const themeParam = params.get('theme');
   const pageParam = params.get('page');
+  const view = params.get('view') === 'picker' ? 'picker' : 'settings';
 
   const os: OsKind =
     osParam === 'windows' || osParam === 'ubuntu' || osParam === 'macos' ? osParam : 'macos';
@@ -42,7 +45,7 @@ function getInitialDevParams(): {
       ? pageParam
       : 'general';
 
-  return { os, theme, page };
+  return { os, theme, page, view };
 }
 
 export function DevApp() {
@@ -52,6 +55,10 @@ export function DevApp() {
   const [theme, setTheme] = useState<ThemeMode>(initial.theme);
   const [writeErrorDev, setWriteErrorDev] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  if (initial.view === 'picker') {
+    return <PickerWindow bridge={bridge} initialOs={os} initialTheme={theme} />;
+  }
 
   const isScreenshotMode =
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('os');

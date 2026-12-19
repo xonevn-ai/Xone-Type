@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { EngineConfigState, RuntimeStatus } from '../bridge/types';
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
@@ -9,10 +9,26 @@ interface TryPadDialogProps {
   config: EngineConfigState;
   status: RuntimeStatus;
   onClose: () => void;
+  onTrypadActive?: (active: boolean) => void;
+  onOpenEmojiPicker?: () => void;
 }
 
-export function TryPadDialog({ open, config, status, onClose }: TryPadDialogProps) {
+export function TryPadDialog({
+  open,
+  config,
+  status,
+  onClose,
+  onTrypadActive,
+  onOpenEmojiPicker,
+}: TryPadDialogProps) {
   const [text, setText] = useState('');
+
+  useEffect(() => {
+    onTrypadActive?.(open);
+    return () => {
+      if (open) onTrypadActive?.(false);
+    };
+  }, [open, onTrypadActive]);
 
   const pauseReason = !status.agent_running
     ? 'XONE Type (tiến trình nền) chưa chạy nên ô này chỉ nhận ký tự thô.'
@@ -46,7 +62,7 @@ export function TryPadDialog({ open, config, status, onClose }: TryPadDialogProp
             rows={5}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Hãy gõ thử tiếng Việt tại đây (ví dụ: tieengs vieetj)..."
+            placeholder="Hãy gõ thử tiếng Việt hoặc :tim tại đây..."
             style={{
               width: '100%',
               fontSize: 'var(--fs-md)',
@@ -61,9 +77,14 @@ export function TryPadDialog({ open, config, status, onClose }: TryPadDialogProp
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-1">
-          <Button onClick={() => setText('')} disabled={text.length === 0}>
-            Xoá nội dung
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button onClick={() => setText('')} disabled={text.length === 0}>
+              Xoá nội dung
+            </Button>
+            {onOpenEmojiPicker && (
+              <Button onClick={onOpenEmojiPicker}>Chèn emoji…</Button>
+            )}
+          </div>
           <Button variant="primary" onClick={onClose}>
             Đóng
           </Button>

@@ -32,4 +32,21 @@ test('gửi đúng tên lệnh và tham số M3b sang Tauri', async () => {
 
   await bridge.openSystemPane('accessibility');
   expect(invoke).toHaveBeenCalledWith('open_system_pane', { pane: 'accessibility' });
+
+  await bridge.insertSymbol('u_2764_fe0f', 0);
+  expect(invoke).toHaveBeenCalledWith('insert_symbol', {
+    symbolId: 'u_2764_fe0f',
+    skinTone: 0,
+  });
+
+  await bridge.searchSymbols('pho', 'food', 2, 50);
+  expect(invoke).toHaveBeenCalledWith('search_symbols', {
+    query: 'pho',
+    groupId: 'food',
+    skinTone: 2,
+    limit: 50,
+  });
+
+  await bridge.dismissPicker();
+  expect(invoke).toHaveBeenCalledWith('dismiss_picker', undefined);
 });

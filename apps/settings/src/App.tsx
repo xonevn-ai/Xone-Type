@@ -495,8 +495,13 @@ export function App({
           ) : activePage === 'snippets' ? (
             <SnippetsPage
               enabled={snapshot.config.enable_macros}
+              emojiShortcodesEnabled={snapshot.config.enable_emoji_shortcodes}
               snippets={snapshot.snippets}
+              shortcodes={snapshot.shortcodes}
               onToggleEnabled={(enable_macros) => void handleUpdateConfig({ enable_macros })}
+              onToggleEmojiShortcodes={(enable_emoji_shortcodes) =>
+                void handleUpdateConfig({ enable_emoji_shortcodes })
+              }
               onAdd={handleAddSnippet}
               onUpdate={handleUpdateSnippet}
               onToggleItem={handleToggleSnippet}
@@ -549,6 +554,10 @@ export function App({
           config={snapshot.config}
           status={snapshot.status}
           onClose={() => setTryPadOpen(false)}
+          onTrypadActive={(active) => void bridge.setTrypadActive(active).catch(() => undefined)}
+          onOpenEmojiPicker={() => void bridge.openPicker(true).catch((err) => {
+            setActionError(err instanceof Error ? err.message : 'Không thể mở bảng chọn emoji.');
+          })}
         />
       )}
     </div>

@@ -1,19 +1,23 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import type { SnippetItem } from '../bridge/types';
+import type { ShortcodeItem, SnippetItem } from '../bridge/types';
 import { Banner } from '../ui/Banner';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import { EmptyState } from '../ui/EmptyState';
 import { Group } from '../ui/Group';
 import { Row } from '../ui/Row';
+import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/Switch';
 import { TextField } from '../ui/TextField';
 
 interface SnippetsPageProps {
   enabled: boolean;
+  emojiShortcodesEnabled: boolean;
   snippets: SnippetItem[];
+  shortcodes: ShortcodeItem[];
   onToggleEnabled: (next: boolean) => void;
+  onToggleEmojiShortcodes: (next: boolean) => void;
   onAdd: (trigger: string, expansion: string) => Promise<void>;
   onUpdate: (id: string, trigger: string, expansion: string) => Promise<void>;
   onToggleItem: (id: string, enabled: boolean) => Promise<void>;
@@ -23,15 +27,20 @@ interface SnippetsPageProps {
 
 export function SnippetsPage({
   enabled,
+  emojiShortcodesEnabled,
   snippets,
+  shortcodes,
   onToggleEnabled,
+  onToggleEmojiShortcodes,
   onAdd,
   onUpdate,
   onToggleItem,
   onRemove,
   onUndoRemove,
 }: SnippetsPageProps) {
+  const [section, setSection] = useState<'snippets' | 'emoji'>('snippets');
   const [query, setQuery] = useState('');
+  const [shortcodeQuery, setShortcodeQuery] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<SnippetItem | null>(null);
   const [trigger, setTrigger] = useState('');
@@ -46,6 +55,17 @@ export function SnippetsPage({
       (s) => s.trigger.toLowerCase().includes(q) || s.expansion.toLowerCase().includes(q),
     );
   }, [snippets, query]);
+
+  const filteredShortcodes = useMemo(() => {
+    const q = shortcodeQuery.trim().replace(/^:/, '').toLowerCase();
+    if (!q) return shortcodes;
+    return shortcodes.filter(
+      (sc) =>
+        sc.code.includes(q) ||
+        sc.name_vi.toLowerCase().includes(q) ||
+        sc.glyph === q,
+    );
+  }, [shortcodes, shortcodeQuery]);
 
   const openCreate = () => {
     setEditingItem(null);
@@ -103,19 +123,52 @@ export function SnippetsPage({
     <div className="flex flex-col gap-5">
       <Group>
         <Row
+          htmlFor="toggle-enable-macros"
           title="Bật gõ tắt"
           description="Tự mở rộng từ viết tắt khi nhấn phím cách hoặc dấu câu"
           control={
             <Switch
+              id="toggle-enable-macros"
               checked={enabled}
               onChange={onToggleEnabled}
               label="Bật gõ tắt"
             />
           }
         />
+        <Row
+          htmlFor="toggle-emoji-shortcodes"
+          title="Gõ emoji bằng dấu hai chấm"
+          description="Ví dụ gõ :tim rồi dấu cách thành ❤️. Tự tắt trong Terminal, trình soạn mã và ô mật khẩu."
+          control={
+            <Switch
+              id="toggle-emoji-shortcodes"
+              checked={emojiShortcodesEnabled}
+              onChange={onToggleEmojiShortcodes}
+              label="Gõ emoji bằng dấu hai chấm"
+            />
+          }
+        />
       </Group>
 
-      {lastDeleted && (
+      <div className="flex items-center justify-between gap-3">
+        <Segmented<'snippets' | 'emoji'>
+          label="Loại danh sách gõ tắt"
+          value={section}
+          onChange={setSection}
+          options={[
+            { value: 'snippets', label: `Từ tắt của bạn (${snippets.length})` },
+            { value: 'emoji', label: `Mã emoji (${shortcodes.length})` },
+          ]}
+        />
+        {section === 'snippets' && (
+          <Button variant="primary" onClick={openCreate}>
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Thêm từ tắt</span>
+          </Button>
+        )}
+      </div>
+
+      {lastDeleted && section === 'snippets' && (
         <Banner
           tone="info"
           message={`Đã xoá từ tắt "${lastDeleted.item.trigger}".`}
@@ -127,73 +180,112 @@ export function SnippetsPage({
         />
       )}
 
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex-1 max-w-xs">
-          <TextField
-            label="Tìm từ gõ tắt"
-            hideLabel
-            placeholder="Tìm từ tắt hoặc nội dung..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-        <Button variant="primary" onClick={openCreate}>
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Thêm từ tắt</span>
-        </Button>
-      </div>
-
-      {filtered.length === 0 ? (
-        <EmptyState
-          title={snippets.length === 0 ? 'Chưa có từ gõ tắt nào' : 'Không tìm thấy từ gõ tắt phù hợp'}
-          description={
-            snippets.length === 0
-              ? 'Thêm cặp từ viết tắt để nhập nhanh các cụm từ hoặc địa chỉ thường dùng.'
-              : 'Thử từ khoá khác hoặc xoá bộ lọc tìm kiếm hiện tại.'
-          }
-          action={
-            snippets.length === 0 ? (
-              <Button variant="primary" onClick={openCreate}>
-                Thêm từ tắt đầu tiên
-              </Button>
-            ) : (
-              <Button onClick={() => setQuery('')}>Xoá bộ lọc</Button>
-            )
-          }
-        />
+      {section === 'emoji' ? (
+        <>
+          <div className="max-w-xs">
+            <TextField
+              label="Tìm mã emoji"
+              hideLabel
+              placeholder="Tìm mã :tim, phở, chào..."
+              value={shortcodeQuery}
+              onChange={(e) => setShortcodeQuery(e.target.value)}
+            />
+          </div>
+          {filteredShortcodes.length === 0 ? (
+            <EmptyState
+              title="Không tìm thấy mã emoji phù hợp"
+              description="Thử tìm theo mã tiếng Việt không dấu (tim, cuoi, pho) hoặc tên biểu tượng."
+              action={<Button onClick={() => setShortcodeQuery('')}>Xoá bộ lọc</Button>}
+            />
+          ) : (
+            <Group title={`Danh sách mã :ten (${filteredShortcodes.length})`}>
+              {filteredShortcodes.map((sc) => (
+                <Row
+                  key={sc.code}
+                  title={`:${sc.code}`}
+                  description={sc.name_vi}
+                  control={
+                    <span
+                      style={{ fontSize: 'var(--fs-xl)' }}
+                      className="select-all leading-none"
+                    >
+                      {sc.glyph}
+                    </span>
+                  }
+                />
+              ))}
+            </Group>
+          )}
+        </>
       ) : (
-        <Group title={`Danh sách từ gõ tắt (${filtered.length})`}>
-          {filtered.map((item) => (
-            <Row
-              key={item.id}
-              title={item.trigger}
-              description={item.expansion}
-              control={
-                <div className="flex items-center gap-2">
-                  <Switch
-                    checked={item.enabled}
-                    onChange={(next) => onToggleItem(item.id, next)}
-                    label={`Bật từ tắt ${item.trigger}`}
-                  />
-                  <Button
-                    variant="ghost"
-                    aria-label={`Sửa ${item.trigger}`}
-                    onClick={() => openEdit(item)}
-                  >
-                    <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+        <>
+          <div className="max-w-xs">
+            <TextField
+              label="Tìm từ gõ tắt"
+              hideLabel
+              placeholder="Tìm từ tắt hoặc nội dung..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+
+          {filtered.length === 0 ? (
+            <EmptyState
+              title={
+                snippets.length === 0
+                  ? 'Chưa có từ gõ tắt nào'
+                  : 'Không tìm thấy từ gõ tắt phù hợp'
+              }
+              description={
+                snippets.length === 0
+                  ? 'Thêm cặp từ viết tắt để nhập nhanh các cụm từ hoặc địa chỉ thường dùng.'
+                  : 'Thử từ khoá khác hoặc xoá bộ lọc tìm kiếm hiện tại.'
+              }
+              action={
+                snippets.length === 0 ? (
+                  <Button variant="primary" onClick={openCreate}>
+                    Thêm từ tắt đầu tiên
                   </Button>
-                  <Button
-                    variant="ghost"
-                    aria-label={`Xoá ${item.trigger}`}
-                    onClick={() => handleDelete(item)}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </Button>
-                </div>
+                ) : (
+                  <Button onClick={() => setQuery('')}>Xoá bộ lọc</Button>
+                )
               }
             />
-          ))}
-        </Group>
+          ) : (
+            <Group title={`Danh sách từ gõ tắt (${filtered.length})`}>
+              {filtered.map((item) => (
+                <Row
+                  key={item.id}
+                  title={item.trigger}
+                  description={item.expansion}
+                  control={
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        checked={item.enabled}
+                        onChange={(next) => onToggleItem(item.id, next)}
+                        label={`Bật từ tắt ${item.trigger}`}
+                      />
+                      <Button
+                        variant="ghost"
+                        aria-label={`Sửa ${item.trigger}`}
+                        onClick={() => openEdit(item)}
+                      >
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        aria-label={`Xoá ${item.trigger}`}
+                        onClick={() => handleDelete(item)}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  }
+                />
+              ))}
+            </Group>
+          )}
+        </>
       )}
 
       <Dialog

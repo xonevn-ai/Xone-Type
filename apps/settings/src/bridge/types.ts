@@ -3,6 +3,7 @@ export type ThemeMode = 'light' | 'dark';
 export type InputMethod = 'telex' | 'vni';
 export type ToneStyle = 'modern' | 'traditional';
 export type ToggleShortcutKind = 'ctrl_shift' | 'double_shift' | 'disabled';
+export type PickerShortcutKind = 'ctrl_alt_e' | 'ctrl_shift_e' | 'disabled';
 export type WordWinner = 'english' | 'vietnamese';
 export type SystemPaneKey = 'accessibility' | 'keyboard' | 'login_items' | 'config_dir';
 export type ExternalLinkKey = 'website' | 'github';
@@ -24,10 +25,54 @@ export interface EngineConfigState {
   quick_consonant_end: boolean;
   auto_restore_english: boolean;
   enable_macros: boolean;
+  enable_emoji_shortcodes: boolean;
   autostart: boolean;
   toggle_shortcut: ToggleShortcutKind;
+  picker_shortcut: PickerShortcutKind;
   esc_restore: boolean;
   remember_app_state: boolean;
+  emoji_skin_tone: number;
+}
+
+export interface ShortcodeItem {
+  code: string;
+  symbol_id: string;
+  glyph: string;
+  name_vi: string;
+}
+
+export interface SymbolGroup {
+  id: string;
+  name_vi: string;
+  kind: 'recent' | 'unicode' | 'custom_symbols' | 'image_pack';
+}
+
+export interface SymbolItem {
+  id: string;
+  group_id: string;
+  glyph: string;
+  supports_skin_tone: boolean;
+  name_vi: string;
+  name_en: string;
+  shortcode: string | null;
+}
+
+export interface RecentSymbolItem {
+  symbol_id: string;
+  count: number;
+  glyph: string;
+  name_vi: string;
+  supports_skin_tone: boolean;
+}
+
+export interface PickerState {
+  os: OsKind;
+  groups: SymbolGroup[];
+  recent: RecentSymbolItem[];
+  skin_tone: number;
+  picker_shortcut: PickerShortcutKind;
+  has_target: boolean;
+  status: RuntimeStatus;
 }
 
 export interface SnippetItem {
@@ -69,6 +114,7 @@ export interface SettingsSnapshot {
   version: string;
   config: EngineConfigState;
   snippets: SnippetItem[];
+  shortcodes: ShortcodeItem[];
   exceptions: WordExceptionItem[];
   apps: AppStateItem[];
   status: RuntimeStatus;
@@ -96,6 +142,20 @@ export interface SettingsBridge {
   setAgentEnabled(enabled: boolean): Promise<void>;
   /** Tạm ngừng bỏ dấu trong cửa sổ Cài đặt để ô nhập nhận đúng phím thô. */
   setRawEntry(active: boolean): Promise<void>;
+  setTrypadActive(active: boolean): Promise<void>;
+  openPicker(fromTrypad: boolean): Promise<void>;
+  getPickerState(): Promise<PickerState>;
+  searchSymbols(
+    query: string,
+    groupId: string | null,
+    skinTone: number,
+    limit: number,
+  ): Promise<SymbolItem[]>;
+  insertSymbol(symbolId: string, skinTone: number): Promise<void>;
+  dismissPicker(): Promise<void>;
+  setSkinTone(skinTone: number): Promise<number>;
+  clearRecentSymbols(): Promise<void>;
+  onPickerOpened(listener: (payload: { hasTarget: boolean }) => void): () => void;
   reloadFromAgent(): Promise<SettingsSnapshot>;
   openExternalLink(key: ExternalLinkKey): Promise<void>;
   openSystemPane(pane: SystemPaneKey): Promise<void>;

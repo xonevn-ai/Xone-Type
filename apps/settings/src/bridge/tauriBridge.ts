@@ -4,9 +4,11 @@ import type {
   AppStateItem,
   EngineConfigState,
   ExternalLinkKey,
+  PickerState,
   SettingsBridge,
   SettingsSnapshot,
   SnippetItem,
+  SymbolItem,
   SystemPaneKey,
   WordExceptionItem,
   WordWinner,
@@ -96,6 +98,68 @@ export class TauriSettingsBridge implements SettingsBridge {
 
   setRawEntry(active: boolean): Promise<void> {
     return invoke<void>('set_raw_entry', { active });
+  }
+
+  setTrypadActive(active: boolean): Promise<void> {
+    return invoke<void>('set_trypad_active', { active });
+  }
+
+  openPicker(fromTrypad: boolean): Promise<void> {
+    return invoke<void>('open_picker', { fromTrypad });
+  }
+
+  getPickerState(): Promise<PickerState> {
+    return invoke<PickerState>('get_picker_state');
+  }
+
+  searchSymbols(
+    query: string,
+    groupId: string | null,
+    skinTone: number,
+    limit: number,
+  ): Promise<SymbolItem[]> {
+    return invoke<SymbolItem[]>('search_symbols', { query, groupId, skinTone, limit });
+  }
+
+  insertSymbol(symbolId: string, skinTone: number): Promise<void> {
+    return invoke<void>('insert_symbol', { symbolId, skinTone });
+  }
+
+  dismissPicker(): Promise<void> {
+    return invoke<void>('dismiss_picker');
+  }
+
+  setSkinTone(skinTone: number): Promise<number> {
+    return invoke<number>('set_skin_tone', { skinTone });
+  }
+
+  clearRecentSymbols(): Promise<void> {
+    return invoke<void>('clear_recent_symbols');
+  }
+
+  onPickerOpened(listener: (payload: { hasTarget: boolean }) => void): () => void {
+    let active = true;
+    let unlistenFn: (() => void) | null = null;
+
+    void listen<{ hasTarget: boolean }>('picker-opened', (event) => {
+      if (active) {
+        listener(event.payload);
+      }
+    }).then((unlisten) => {
+      if (active) {
+        unlistenFn = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+
+    return () => {
+      active = false;
+      if (unlistenFn) {
+        unlistenFn();
+        unlistenFn = null;
+      }
+    };
   }
 
   reloadFromAgent(): Promise<SettingsSnapshot> {

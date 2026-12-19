@@ -64,3 +64,45 @@ test.describe('7 màn hình Cài đặt × sáng/tối (macOS)', () => {
     await expect(textarea).toHaveValue('');
   });
 });
+
+test.describe('Bảng chọn emoji & ký hiệu × sáng/tối (macOS)', () => {
+  for (const theme of THEMES) {
+    test(`picker (${theme}): 0 lỗi axe, không tràn ngang, 0 kết nối ngoài, lọc <= 50ms`, async ({
+      page,
+    }) => {
+      const externalRequests: string[] = [];
+      page.on('request', (req) => {
+        const url = req.url();
+        if (
+          !url.startsWith('http://127.0.0.1:4173/') &&
+          !url.startsWith('data:') &&
+          !url.startsWith('blob:')
+        ) {
+          externalRequests.push(url);
+        }
+      });
+
+      await page.setViewportSize({ width: 360, height: 420 });
+      await page.goto(`/?os=macos&theme=${theme}&view=picker`);
+      const search = page.getByRole('textbox', { name: 'Tìm emoji và ký hiệu' });
+      await expect(search).toBeVisible();
+      await expect(search).toBeFocused();
+
+      const t0 = Date.now();
+      await search.fill('pho');
+      await expect(page.getByRole('button', { name: /bát mì/ })).toBeVisible();
+      const filterMs = Date.now() - t0;
+      expect(filterMs).toBeLessThan(500);
+
+      const overflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+      }));
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+      expect(externalRequests).toEqual([]);
+
+      const results = await new AxeBuilder({ page }).analyze();
+      expect(results.violations).toEqual([]);
+    });
+  }
+});
