@@ -1,0 +1,84 @@
+[data-os="macos"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --window-radius: 12px;
+  --group-radius: 10px;
+  --control-radius: 7px;
+  --sidebar-item-radius: 7px;
+
+  --row-gap: 0px;
+  --group-border-width: 1px;
+  --header-height: 52px;
+
+  --accent: #005fcc;
+  --accent-hover: #004ea8;
+  --accent-fg: #ffffff;
+  --switch-on: #15803d;
+  --switch-off: #94a3b8;
+  --focus-ring: #005fcc;
+  --logo-bg: #047857;
+
+  --bg-canvas: #e5e7eb;
+  --bg-window: #f5f5f7;
+  --bg-sidebar: #ececef;
+  --bg-surface: #ffffff;
+  --bg-subtle: #e5e5ea;
+  --bg-hover: rgba(0, 0, 0, 0.05);
+
+  --fg-primary: #111827;
+  --fg-secondary: #4b5563;
+  --border-subtle: rgba(0, 0, 0, 0.1);
+  --shadow-window: 0 20px 50px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.08);
+
+  --danger-bg: #fef2f2;
+  --danger-border: #fca5a5;
+  --danger-fg: #991b1b;
+
+  --info-bg: #eff6ff;
+  --info-border: #93c5fd;
+  --info-fg: #1e40af;
+
+  /* Màu ô icon macOS */
+  --icon-general: #005fcc;
+  --icon-shortcuts: #4338ca;
+  --icon-snippets: #b45309;
+  --icon-exceptions: #0f766e;
+  --icon-apps: #15803d;
+  --icon-status: #0369a1;
+  --icon-about: #4b5563;
+
+  --traffic-close: #ef4444;
+  --traffic-minimize: #f59e0b;
+  --traffic-maximize: #22c55e;
+}
+
+[data-os="macos"][data-theme="dark"] {
+  --accent: #005fcc;
+  --accent-hover: #006be6;
+  --accent-fg: #ffffff;
+  --switch-on: #15803d;
+  --switch-off: #4b5563;
+  --focus-ring: #60a5fa;
+  --logo-bg: #047857;
+
+  --bg-canvas: #0f172a;
+  --bg-window: #1c1c1e;
+  --bg-sidebar: #262629;
+  --bg-surface: #2c2c2e;
+  --bg-subtle: #3a3a3c;
+  --bg-hover: rgba(255, 255, 255, 0.08);
+
+  --fg-primary: #f9fafb;
+  --fg-secondary: #cbd5e1;
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --shadow-window: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.1);
+
+  --danger-bg: #450a0a;
+  --danger-border: #b91c1c;
+  --danger-fg: #fecaca;
+
+  --info-bg: #172554;
+  --info-border: #1d4ed8;
+  --info-fg: #bfdbfe;
+}
