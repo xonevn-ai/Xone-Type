@@ -1,0 +1,16 @@
+[package]
+name = "xone-ipc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Kênh điều khiển Unix socket giữa xone-agent và cửa sổ Cài đặt"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+xone-config = { path = "../xone-config" }
+
+[dev-dependencies]
+tempfile = "3"
