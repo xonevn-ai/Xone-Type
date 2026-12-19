@@ -16,6 +16,7 @@
 //! © 2026 XONE Media (https://xone.vn) — MIT License.
 
 pub mod chars;
+pub mod compose;
 pub mod config;
 pub mod syllable;
 
