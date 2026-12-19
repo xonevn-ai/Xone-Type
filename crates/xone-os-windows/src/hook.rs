@@ -41,8 +41,8 @@ use crate::keys::{classify_vk, KeyClass, MenuTap, ModState, VK_E, VK_PACKET, VK_
 use crate::plan::{dangling_ups, plan_replace_with, Step, Strategy, Stroke};
 use crate::stats::{CallbackStats, LatencyRing};
 use crate::sys::{
-    foreground_layout, foreground_window, process_name_of, send_steps, send_vk, to_unicode,
-    TextResult, Window,
+    foreground_layout, foreground_window, layout_of_thread, process_name_of, send_steps, send_vk,
+    thread_of, to_unicode, TextResult, Window,
 };
 use crate::{XONE_INJECT_TAG, XONE_PROBE_TAG};
 
@@ -90,13 +90,16 @@ impl Default for HookOptions {
 }
 
 /// Các phần đo tách trong callback (A5), theo thứ tự.
-pub const PROFILE_PARTS: [&str; 6] = [
+pub const PROFILE_PARTS: [&str; 9] = [
     "chờ khoá Local",
-    "GetForegroundWindow+GetKeyboardLayout",
+    "GetForegroundWindow",
+    "GetWindowThreadProcessId",
+    "GetKeyboardLayout",
     "ToUnicodeEx",
     "chờ khoá Session",
     "lõi Session::handle",
     "dựng lô + xếp hàng",
+    "CallNextHookEx (các hook khác phía sau)",
 ];
 
 struct Local {
@@ -301,8 +304,17 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
             KeyClass::Navigation => SessionEvent::Navigation,
             KeyClass::Ignore => return Decision::Pass,
             KeyClass::Text => {
-                let layout = foreground_layout();
-                prof.mark(1);
+                let layout = if prof.on {
+                    let w = foreground_window();
+                    prof.mark(1);
+                    let tid = thread_of(w);
+                    prof.mark(4);
+                    let l = layout_of_thread(tid);
+                    prof.mark(3);
+                    l
+                } else {
+                    foreground_layout()
+                };
                 let external = layout.is_external_ime();
                 if external != local.external_ime {
                     local.external_ime = external;
@@ -336,11 +348,11 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
     drop(local);
 
     let mut session = lock_session(&shared.session);
-    prof.mark(3);
+    prof.mark(5);
     let action = session.handle(event);
     let app_strategy = strategy_for_app(session.current_app());
     drop(session);
-    prof.mark(4);
+    prof.mark(6);
 
     let decision = match action {
         SessionAction::PassThrough => Decision::Pass,
@@ -374,7 +386,7 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
             Decision::Inject(plan_replace_with(strategy, delete, &insert, replay))
         }
     };
-    prof.mark(5);
+    prof.mark(7);
     decision
 }
 
@@ -434,41 +446,69 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             kb.scanCode,
             kb.flags & LLKHF_UP != 0,
         );
-        CallNextHookEx(null_mut(), code, wparam, lparam)
+        Outcome::Next
     } else {
         let decision = catch_unwind(AssertUnwindSafe(|| handle_key(shared, kb)));
         let mut gate = lock_recover(&shared.gate);
         // Kiểm lại dưới khoá: chỉ luồng hook tăng bộ đếm, nên trạng thái chỉ có thể đã GIẢM.
         let busy = gate.state(now_ms()) == GateState::Busy;
         match decision {
-            Ok(Decision::Swallow) => 1,
+            Ok(Decision::Swallow) => Outcome::Swallow,
             Ok(Decision::Inject(steps)) => {
                 if enqueue(shared, &mut gate, steps) {
-                    1
+                    Outcome::Swallow
                 } else {
                     lock_session(&shared.session).reset();
-                    CallNextHookEx(null_mut(), code, wparam, lparam)
+                    Outcome::Next
                 }
             }
             Ok(Decision::Pass) if busy => {
                 // Còn nét chèn chưa đi qua hook: phím này phải tới SAU chúng.
                 if enqueue(shared, &mut gate, Zeroizing::new(vec![replay_of(kb)])) {
-                    1
+                    Outcome::Swallow
                 } else {
-                    CallNextHookEx(null_mut(), code, wparam, lparam)
+                    Outcome::Next
                 }
             }
-            Ok(Decision::Pass) => CallNextHookEx(null_mut(), code, wparam, lparam),
+            Ok(Decision::Pass) => Outcome::Next,
             Err(_) => {
                 lock_session(&shared.session).reset();
-                CallNextHookEx(null_mut(), code, wparam, lparam)
+                Outcome::Next
             }
         }
     };
     if let Ok(mut ring) = shared.latencies.try_lock() {
         ring.push(t0.elapsed().as_nanos() as u64);
     }
-    result
+    result.resolve(shared, code, wparam, lparam)
+}
+
+/// Kết quả callback: nuốt phím, hoặc chuyển tiếp cho hook kế trong chuỗi. Gọi `CallNextHookEx`
+/// SAU khi đo thời gian của XONE, vì nó chạy cả hook của phần mềm khác đứng sau.
+enum Outcome {
+    Swallow,
+    Next,
+}
+
+impl Outcome {
+    unsafe fn resolve(self, shared: &Shared, code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match self {
+            Outcome::Swallow => 1,
+            Outcome::Next => {
+                if !shared.profile.load(Ordering::Relaxed) {
+                    return CallNextHookEx(null_mut(), code, wparam, lparam);
+                }
+                let t = Instant::now();
+                let r = CallNextHookEx(null_mut(), code, wparam, lparam);
+                if let Ok(mut parts) = shared.parts.try_lock() {
+                    if let Some(ring) = parts.get_mut(8) {
+                        ring.push(t.elapsed().as_nanos() as u64);
+                    }
+                }
+                r
+            }
+        }
+    }
 }
 
 fn injector_thread(weak: std::sync::Weak<Shared>, rx: mpsc::Receiver<Job>) {

@@ -122,12 +122,19 @@ pub fn foreground_window() -> Window {
 
 /// Bố cục bàn phím của luồng sở hữu cửa sổ đang dùng.
 pub fn foreground_layout() -> Layout {
-    // SAFETY: các hàm chấp nhận HWND rỗng và con trỏ pid rỗng.
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        let tid = GetWindowThreadProcessId(hwnd, null_mut());
-        Layout(GetKeyboardLayout(tid))
-    }
+    layout_of_thread(thread_of(foreground_window()))
+}
+
+/// Luồng sở hữu cửa sổ.
+pub fn thread_of(w: Window) -> u32 {
+    // SAFETY: chấp nhận HWND rỗng và con trỏ pid rỗng.
+    unsafe { GetWindowThreadProcessId(w.0, null_mut()) }
+}
+
+/// Bố cục bàn phím của một luồng.
+pub fn layout_of_thread(tid: u32) -> Layout {
+    // SAFETY: chấp nhận mọi mã luồng.
+    Layout(unsafe { GetKeyboardLayout(tid) })
 }
 
 pub enum TextResult {
