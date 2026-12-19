@@ -1,18 +1,22 @@
 //! Danh mục emoji Unicode, ký hiệu và mã tắt `:ten` tiếng Việt (không phụ thuộc hệ điều hành).
 
 mod generated;
+mod stickers;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub use generated::{SHORTCODES, SYMBOLS};
+pub use stickers::{
+    all_stickers, find_sticker_by_id, search_stickers, validate_sticker_id, StickerEntry, STICKERS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKind {
     Recent,
     Unicode,
     CustomSymbols,
-    /// Dành cho gói sticker ảnh XONE trong các bản phát hành sau; chưa bật ở M3c.
+    /// Nhóm sticker ảnh XONE (Bé Phím & Mèo Mướp Xô).
     ImagePack,
 }
 
@@ -82,6 +86,12 @@ pub static GROUPS: &[SymbolGroupMeta] = &[
         visible_in_picker: true,
     },
     SymbolGroupMeta {
+        id: "xone",
+        name_vi: "Xone",
+        kind: GroupKind::ImagePack,
+        visible_in_picker: true,
+    },
+    SymbolGroupMeta {
         id: "smileys",
         name_vi: "Mặt cười & Cảm xúc",
         kind: GroupKind::Unicode,
@@ -140,12 +150,6 @@ pub static GROUPS: &[SymbolGroupMeta] = &[
         name_vi: "Ký hiệu",
         kind: GroupKind::CustomSymbols,
         visible_in_picker: true,
-    },
-    SymbolGroupMeta {
-        id: "xone",
-        name_vi: "Xone",
-        kind: GroupKind::ImagePack,
-        visible_in_picker: false,
     },
 ];
 
@@ -355,10 +359,76 @@ mod tests {
     }
 
     #[test]
-    fn groups_include_future_xone_pack_hidden_in_picker() {
-        assert!(visible_groups().all(|g| g.id != "xone"));
-        let xone = all_groups().iter().find(|g| g.id == "xone").unwrap();
-        assert_eq!(xone.kind, GroupKind::ImagePack);
-        assert!(!xone.visible_in_picker);
+    fn xone_group_is_second_and_visible() {
+        let visible: Vec<_> = visible_groups().collect();
+        assert_eq!(visible[0].id, "recent");
+        assert_eq!(visible[1].id, "xone");
+        assert_eq!(visible[1].name_vi, "Xone");
+        assert_eq!(visible[1].kind, GroupKind::ImagePack);
+        assert!(visible[1].visible_in_picker);
+    }
+
+    #[test]
+    fn sticker_ids_reject_unknown_and_traversal() {
+        assert!(validate_sticker_id("").is_none());
+        assert!(validate_sticker_id("unknown-sticker").is_none());
+        assert!(validate_sticker_id("../secret").is_none());
+        assert!(validate_sticker_id("..").is_none());
+        assert!(validate_sticker_id("be-phim/cam-on").is_none());
+        assert!(validate_sticker_id("be-phim\\cam-on").is_none());
+        assert!(validate_sticker_id("be-phim-cam-on").is_some());
+    }
+
+    #[test]
+    fn all_28_stickers_match_assets_on_disk_under_20mb() {
+        assert_eq!(all_stickers().len(), 28);
+        let assets_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/stickers/xone");
+        assert!(
+            assets_dir.is_dir(),
+            "Thiếu thư mục sticker tại {}",
+            assets_dir.display()
+        );
+
+        let mut total_bytes: u64 = 0;
+        let mut expected_files = HashSet::new();
+        for sticker in all_stickers() {
+            assert_eq!(sticker.group_id, "xone");
+            for ext in ["gif", "png", "webp"] {
+                let name = format!("{}.{ext}", sticker.id);
+                let path = assets_dir.join(&name);
+                assert!(path.is_file(), "Thiếu tệp sticker {}", path.display());
+                total_bytes += std::fs::metadata(&path).unwrap().len();
+                expected_files.insert(name);
+            }
+        }
+
+        for entry in std::fs::read_dir(&assets_dir).unwrap() {
+            let entry = entry.unwrap();
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            assert!(
+                expected_files.contains(&fname),
+                "Tệp thừa chưa khai báo trong STICKERS: {fname}"
+            );
+        }
+        assert!(
+            total_bytes <= 20 * 1024 * 1024,
+            "Tổng dung lượng sticker vượt 20 MB: {total_bytes} bytes"
+        );
+    }
+
+    #[test]
+    fn search_stickers_finds_vietnamese_ascii_and_english() {
+        let het_tien_ascii = search_stickers("het tien", 10);
+        assert!(het_tien_ascii.iter().any(|s| s.id == "be-phim-het-tien"));
+
+        let het_tien_vi = search_stickers("hết tiền", 10);
+        assert!(het_tien_vi.iter().any(|s| s.id == "be-phim-het-tien"));
+
+        let deadline = search_stickers("deadline", 10);
+        assert!(deadline.iter().any(|s| s.id == "be-phim-deadline"));
+
+        let luong_ve = search_stickers("luong ve", 10);
+        assert!(luong_ve.iter().any(|s| s.id == "be-phim-luong-ve"));
     }
 }
