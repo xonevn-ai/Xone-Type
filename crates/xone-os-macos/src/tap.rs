@@ -18,13 +18,13 @@ use xone_session::{Session, SessionAction, SessionEvent, SessionOptions};
 use crate::ffi::{
     cf_mach_port_create_run_loop_source, cf_mach_port_invalidate, cf_release, cf_retain,
     cf_run_loop_add_source, cf_run_loop_get_current, cf_run_loop_run, cf_run_loop_stop,
-    cg_event_get_flags, cg_event_source_create, cg_event_tap_create, cg_event_tap_enable,
-    CfMachPortRef, CfRunLoopRef, CgEventMask, CgEventRef, CgEventTapProxy,
-    K_CF_RUN_LOOP_COMMON_MODES, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN,
+    cg_event_get_flags, cg_event_get_integer_value_field, cg_event_source_create,
+    cg_event_tap_create, cg_event_tap_enable, CfMachPortRef, CfRunLoopRef, CgEventMask, CgEventRef,
+    CgEventTapProxy, K_CF_RUN_LOOP_COMMON_MODES, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN,
     K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN,
     K_CG_EVENT_SOURCE_STATE_PRIVATE, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
     K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT,
-    K_CG_HEAD_INSERT_EVENT_TAP, K_CG_SESSION_EVENT_TAP,
+    K_CG_HEAD_INSERT_EVENT_TAP, K_CG_KEYBOARD_EVENT_AUTOREPEAT, K_CG_SESSION_EVENT_TAP,
 };
 use crate::hotkey::{flags_to_modifiers, key_down_to_session_event};
 use crate::inject::{is_self_injected, post_replace, DEFAULT_UNICODE_KEYCODE};
@@ -176,7 +176,13 @@ extern "C" fn tap_callback(
                 event
             }
             SessionAction::OpenEmojiPicker => {
-                (shared.on_notice)(TapNotice::OpenEmojiPicker);
+                // Giữ phím sinh sự kiện lặp: chỉ lần nhấn đầu mở bảng.
+                let repeat = unsafe {
+                    cg_event_get_integer_value_field(event, K_CG_KEYBOARD_EVENT_AUTOREPEAT)
+                };
+                if repeat == 0 {
+                    (shared.on_notice)(TapNotice::OpenEmojiPicker);
+                }
                 null_mut()
             }
             SessionAction::Replace {

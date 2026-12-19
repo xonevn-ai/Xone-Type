@@ -36,6 +36,8 @@ pub struct Engine {
     locked_reverted: bool,
     over_limit: bool,
     after_whitespace_or_start: bool,
+    /// Từ đang gõ có bắt đầu sau khoảng trắng/đầu ô không; dùng khi người dùng xoá hết từ rồi gõ `:ten`.
+    word_after_whitespace: bool,
     colon_emoji_armed: bool,
 }
 
@@ -59,6 +61,7 @@ impl Engine {
             locked_reverted: false,
             over_limit: false,
             after_whitespace_or_start: true,
+            word_after_whitespace: true,
             colon_emoji_armed: false,
         }
     }
@@ -193,10 +196,11 @@ impl Engine {
                         self.edit_buf.zeroize();
                         self.edit_buf.push_str(emoji.glyph);
                         self.clear_word_state(boundary_ch.is_whitespace());
+                        // `:ten:` (thói quen từ Slack, Discord): nuốt dấu `:` đóng để không còn sót.
                         return Edit {
                             delete,
                             insert: &self.edit_buf,
-                            consume: false,
+                            consume: boundary_ch == ':',
                         };
                     }
                 }
@@ -234,6 +238,9 @@ impl Engine {
                 }
             }
             Key::Char(ch) => {
+                if self.strokes.is_empty() && !self.over_limit {
+                    self.word_after_whitespace = self.after_whitespace_or_start;
+                }
                 self.after_whitespace_or_start = false;
                 if self.over_limit {
                     return self.empty_edit();
@@ -300,7 +307,7 @@ impl Engine {
                     let armed = self.colon_emoji_armed;
                     self.reset();
                     self.colon_emoji_armed = armed;
-                    self.after_whitespace_or_start = false;
+                    self.after_whitespace_or_start = self.word_after_whitespace;
                     return self.empty_edit();
                 }
 

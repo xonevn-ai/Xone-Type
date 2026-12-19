@@ -495,6 +495,16 @@ mod desktop {
         }
     }
 
+    /// Khởi động tiến trình con và thu dọn khi nó thoát, không để lại tiến trình zombie.
+    #[cfg(target_os = "macos")]
+    fn spawn_and_reap(cmd: &mut Command) {
+        if let Ok(mut child) = cmd.spawn() {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+
     fn spawn_picker_process() {
         #[cfg(target_os = "macos")]
         {
@@ -503,12 +513,12 @@ mod desktop {
                     let helper_bin = macos_dir
                         .join("../Helpers/XONE Type Settings.app/Contents/MacOS/xone-settings");
                     if helper_bin.exists() {
-                        let _ = Command::new(helper_bin).arg("--picker").spawn();
+                        spawn_and_reap(Command::new(helper_bin).arg("--picker"));
                         return;
                     }
                     let sibling_bin = macos_dir.join("xone-settings");
                     if sibling_bin.exists() {
-                        let _ = Command::new(sibling_bin).arg("--picker").spawn();
+                        spawn_and_reap(Command::new(sibling_bin).arg("--picker"));
                         return;
                     }
                 }
@@ -575,6 +585,8 @@ mod desktop {
         item_config_warning: MenuItem,
         last_app: String,
         last_external_target: Option<(String, i32)>,
+        /// Lần gần nhất đã khởi động tiến trình bảng chọn; tránh mở hai tiến trình khi nhấn liên tiếp.
+        picker_spawned_at: Option<Instant>,
         picker_target: Option<(String, i32)>,
         last_trusted: bool,
         last_secure: bool,
@@ -918,18 +930,17 @@ mod desktop {
             self.picker_target = self.resolve_picker_target(from_trypad);
             let has_target = self.picker_target.is_some();
             #[cfg(unix)]
-            {
-                let sent = self.ipc_hub.broadcast(&IpcMessage::OpenPicker {
-                    v: IPC_VERSION,
-                    has_target,
-                });
-                if !sent {
-                    spawn_picker_process();
-                }
-            }
+            let sent = self.ipc_hub.broadcast(&IpcMessage::OpenPicker {
+                v: IPC_VERSION,
+                has_target,
+            });
             #[cfg(not(unix))]
-            {
+            let sent = {
                 let _ = has_target;
+                false
+            };
+            if !sent && super::picker_spawn_allowed(self.picker_spawned_at, Instant::now()) {
+                self.picker_spawned_at = Some(Instant::now());
                 spawn_picker_process();
             }
         }
@@ -1094,11 +1105,20 @@ mod desktop {
                                 ));
                                 return;
                             }
-                            for _ in 0..20 {
+                            let mut focused = false;
+                            for _ in 0..50 {
                                 if frontmost_app().is_some_and(|(_, pid)| pid == target_pid) {
+                                    focused = true;
                                     break;
                                 }
                                 thread::sleep(Duration::from_millis(10));
+                            }
+                            if !focused {
+                                // Không gửi phím khi ứng dụng khác đang ở phía trước.
+                                let _ = reply.send(Err(
+                                    "Không thể trả tiêu điểm về ứng dụng đích.".to_string(),
+                                ));
+                                return;
                             }
                             if !is_accessibility_trusted() {
                                 let _ = reply
@@ -1358,6 +1378,7 @@ mod desktop {
             item_input_source,
             item_config_warning,
             last_app: String::new(),
+            picker_spawned_at: None,
             last_external_target: frontmost_app().filter(|(id, _)| !is_own_app(id)),
             picker_target: None,
             last_trusted: trusted,
@@ -1385,6 +1406,11 @@ fn enabled_menu_label(shortcut: xone_config::ToggleShortcut) -> &'static str {
         xone_config::ToggleShortcut::DoubleShift => "Bật tiếng Việt (Nhấn đúp ⇧)",
         xone_config::ToggleShortcut::Disabled => "Bật tiếng Việt",
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn picker_spawn_allowed(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(3))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -1571,6 +1597,15 @@ mod tests {
             picker_menu_label(xone_config::PickerShortcut::Disabled),
             "Bảng emoji & ký hiệu…"
         );
+    }
+
+    #[test]
+    fn picker_process_is_not_spawned_twice_in_quick_succession() {
+        let t = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        assert!(picker_spawn_allowed(None, t));
+        assert!(!picker_spawn_allowed(Some(t), t + s(1)));
+        assert!(picker_spawn_allowed(Some(t), t + s(3)));
     }
 
     #[test]

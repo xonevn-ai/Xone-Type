@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { MemorySettingsBridge } from '../bridge/memoryBridge';
 import { PickerWindow } from './PickerWindow';
@@ -391,6 +391,17 @@ describe('General and Snippets pages', () => {
     expect(screen.queryByText(':tim')).not.toBeInTheDocument();
   });
 
+  it('lướt theo nhóm xin đủ biểu tượng, không cắt nhóm lớn nhất (374 mục)', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    const spy = vi.spyOn(bridge, 'searchSymbols');
+    render(<PickerWindow bridge={bridge} initialTheme="light" />);
+    await user.click(await screen.findByRole('tab', { name: 'Cờ' }));
+    await waitFor(() => expect(spy.mock.calls.some((c) => c[1] === 'flags')).toBe(true));
+    const call = spy.mock.calls.find((c) => c[1] === 'flags');
+    expect(call?.[3]).toBeGreaterThanOrEqual(374);
+  });
+
   it('bảng chọn emoji đặt con trỏ vào ô tìm, tìm có/không dấu, màu da, phím Enter/Esc và Hay dùng', async () => {
     const user = userEvent.setup();
     const bridge = new MemorySettingsBridge('macos');
@@ -434,6 +445,10 @@ describe('General and Snippets pages', () => {
     await user.click(search);
     await user.keyboard('{Escape}');
     expect(bridge.pickerDismissCount).toBe(1);
+    // Tiêu điểm ở nút nhóm thì Esc vẫn đóng, và chỉ báo một lần
+    await user.click(screen.getByRole('tab', { name: 'Cờ' }));
+    await user.keyboard('{Escape}');
+    expect(bridge.pickerDismissCount).toBe(2);
 
     // Báo lý do khi Secure Input đang bật
     bridge.setDevStatus({ secure_input: true });

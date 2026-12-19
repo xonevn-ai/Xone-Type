@@ -35,6 +35,8 @@ const SKIN_TONES = [
 
 const COLS = 8;
 const MAX_RESULTS = 200;
+// Lướt theo nhóm phải thấy đủ biểu tượng; nhóm lớn nhất hiện có 374 mục.
+const MAX_GROUP_ITEMS = 2500;
 
 function detectSystemTheme(): ThemeMode {
   if (
@@ -130,7 +132,12 @@ export function PickerWindow({
     const runSearch = async () => {
       try {
         const groupFilter = query.trim().length > 0 ? null : activeGroup;
-        const found = await bridge.searchSymbols(query, groupFilter, skinTone, MAX_RESULTS);
+        const found = await bridge.searchSymbols(
+          query,
+          groupFilter,
+          skinTone,
+          groupFilter ? MAX_GROUP_ITEMS : MAX_RESULTS,
+        );
         if (!cancelled) {
           setItems(found);
           setSelectedIndex(0);
@@ -172,6 +179,18 @@ export function PickerWindow({
     }
   }, [bridge]);
 
+  // Esc phải đóng bảng dù tiêu điểm đang ở nút nhóm hay màu da, không chỉ ở ô tìm và lưới.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        void handleDismiss();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleDismiss]);
+
   const handleSkinToneChange = async (nextTone: number) => {
     setSkinTone(nextTone);
     try {
@@ -198,6 +217,8 @@ export function PickerWindow({
     setSelectedIndex(next);
     if (moveFocusToGrid) {
       gridButtonRefs.current[next]?.focus();
+    } else {
+      gridButtonRefs.current[next]?.scrollIntoView?.({ block: 'nearest' });
     }
   };
 
@@ -281,6 +302,9 @@ export function PickerWindow({
               ref={searchInputRef}
               type="text"
               aria-label="Tìm emoji và ký hiệu"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder="Tìm: phở, pho, love, :tim..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}

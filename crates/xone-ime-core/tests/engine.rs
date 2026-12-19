@@ -343,3 +343,33 @@ fn backspace_and_esc_after_emoji_do_not_over_delete() {
         assert_eq!(bs.insert, "");
     }
 }
+
+#[test]
+fn emoji_shortcode_still_works_after_deleting_a_mistyped_word() {
+    let mut eng = Engine::new(EngineConfig::default());
+    for (wrong, want_emoji) in [("x", true), ("chao x", true), ("a,x", false)] {
+        eng.reset();
+        type_keys(&mut eng, wrong);
+        eng.press(Key::Backspace);
+        let got = type_keys(&mut eng, ":tim ");
+        assert_eq!(got, if want_emoji { "❤️ " } else { ":tim " }, "{wrong}");
+    }
+    // Xoá chữ ngay sau dấu `:` rồi gõ lại mã vẫn đổi được.
+    eng.reset();
+    type_keys(&mut eng, ":x");
+    eng.press(Key::Backspace);
+    type_keys(&mut eng, "tim");
+    assert_eq!(eng.press(Key::Boundary(' ')).insert, "❤️");
+}
+
+#[test]
+fn emoji_shortcode_swallows_closing_colon() {
+    let mut eng = Engine::new(EngineConfig::default());
+    type_keys(&mut eng, ":ok");
+    let edit = eng.press(Key::Boundary(':'));
+    assert_eq!((edit.delete, edit.insert, edit.consume), (3, "👌", true));
+    // Mã không có thật thì dấu `:` vẫn đi qua bình thường.
+    eng.reset();
+    type_keys(&mut eng, ":khongtontai");
+    assert!(!eng.press(Key::Boundary(':')).consume);
+}
