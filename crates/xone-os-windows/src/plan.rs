@@ -12,8 +12,6 @@ use zeroize::Zeroizing;
 pub enum Stroke {
     /// Phím Backspace (`VK_BACK`).
     Backspace,
-    /// Phím Delete (`VK_DELETE`): bỏ phần gợi ý đang được bôi chọn sau con trỏ.
-    ForwardDelete,
     /// Một đơn vị UTF-16 gửi bằng `KEYEVENTF_UNICODE`.
     Unicode(u16),
     /// Phát lại phím gốc theo mã phím ảo + mã quét.
@@ -35,6 +33,10 @@ pub struct Step {
 // Cho phép `Zeroizing<Vec<Step>>` xoá sạch nội dung khi giải phóng.
 impl zeroize::DefaultIsZeroes for Step {}
 
+/// Ký tự tạm: NARROW NO-BREAK SPACE. Không phải chữ, không phải dấu cách thường nên trình duyệt
+/// không gợi ý theo nó.
+pub const PLACEHOLDER: u16 = 0x202F;
+
 /// Số nét tối đa một lần chèn; vượt quá thì cắt (lõi không sinh chuỗi dài như vậy khi gõ).
 pub const MAX_STEPS: usize = 512;
 
@@ -44,9 +46,10 @@ pub enum Strategy {
     /// Xoá lùi rồi chèn (mặc định).
     #[default]
     BackspaceThenInsert,
-    /// Gửi Delete trước để bỏ phần gợi ý nội tuyến đang bôi chọn (ô địa chỉ trình duyệt), rồi
-    /// mới xoá lùi. CHỈ dùng khi biết con trỏ ở cuối ô: giữa văn bản, Delete xoá mất ký tự sau.
-    DeleteSuggestionFirst,
+    /// Chèn ký tự tạm `U+202F` trước (nó THAY phần gợi ý nội tuyến đang bôi chọn, nếu có), rồi
+    /// xoá lùi N+1 (ký tự tạm + N ký tự cần thay), rồi chèn chuỗi mới. Không đụng chữ sau con trỏ.
+    /// Chỉ áp dụng khi N > 0.
+    PlaceholderThenBackspace,
 }
 
 /// Danh sách nét theo thứ tự gửi. Phím phát lại chỉ có nét nhấn: nét nhả thật của người dùng
@@ -64,17 +67,19 @@ pub fn plan_replace_with(
     let mut steps: Zeroizing<Vec<Step>> = Zeroizing::new(Vec::with_capacity(
         delete as usize * 2 + insert.len() * 2 + 3,
     ));
-    if strategy == Strategy::DeleteSuggestionFirst && delete > 0 {
+    let placeholder = strategy == Strategy::PlaceholderThenBackspace && delete > 0;
+    if placeholder {
         steps.push(Step {
-            stroke: Stroke::ForwardDelete,
+            stroke: Stroke::Unicode(PLACEHOLDER),
             up: false,
         });
         steps.push(Step {
-            stroke: Stroke::ForwardDelete,
+            stroke: Stroke::Unicode(PLACEHOLDER),
             up: true,
         });
     }
-    for _ in 0..delete {
+    let backspaces = delete as usize + usize::from(placeholder);
+    for _ in 0..backspaces {
         steps.push(Step {
             stroke: Stroke::Backspace,
             up: false,
@@ -140,12 +145,70 @@ mod tests {
     }
 
     #[test]
-    fn delete_suggestion_first_only_when_something_is_deleted() {
-        let s = plan_replace_with(Strategy::DeleteSuggestionFirst, 1, "đ", None);
-        assert_eq!(s[0].stroke, Stroke::ForwardDelete);
-        assert_eq!(s[2].stroke, Stroke::Backspace);
-        let s = plan_replace_with(Strategy::DeleteSuggestionFirst, 0, "a", None);
-        assert!(s.iter().all(|x| x.stroke != Stroke::ForwardDelete));
+    fn placeholder_then_n_plus_one_backspaces_then_insert() {
+        let s = plan_replace_with(Strategy::PlaceholderThenBackspace, 1, "đ", None);
+        let downs: Vec<Stroke> = s.iter().filter(|x| !x.up).map(|x| x.stroke).collect();
+        assert_eq!(
+            downs,
+            vec![
+                Stroke::Unicode(PLACEHOLDER),
+                Stroke::Backspace,
+                Stroke::Backspace,
+                Stroke::Unicode(0x0111),
+            ]
+        );
+    }
+
+    #[test]
+    fn placeholder_only_when_something_is_deleted() {
+        let s = plan_replace_with(Strategy::PlaceholderThenBackspace, 0, "a", None);
+        assert!(s.iter().all(|x| x.stroke != Stroke::Unicode(PLACEHOLDER)));
+        assert!(s.iter().all(|x| x.stroke != Stroke::Backspace));
+    }
+
+    /// Mô phỏng ô có phần gợi ý đang bôi chọn sau con trỏ: gõ ký tự thay phần chọn, xoá lùi xoá
+    /// phần chọn (nếu có) hoặc 1 ký tự trước con trỏ.
+    fn simulate(before: &str, selected: &str, after: &str, steps: &[Step]) -> String {
+        let mut left: Vec<char> = before.chars().collect();
+        let mut sel: Vec<char> = selected.chars().collect();
+        for s in steps.iter().filter(|s| !s.up) {
+            match s.stroke {
+                Stroke::Unicode(u) => {
+                    sel.clear();
+                    left.push(char::from_u32(u as u32).unwrap());
+                }
+                Stroke::Backspace => {
+                    if sel.is_empty() {
+                        left.pop();
+                    } else {
+                        sel.clear();
+                    }
+                }
+                Stroke::Vk { .. } => {}
+            }
+        }
+        let mut out: String = left.into_iter().collect();
+        out.extend(sel);
+        out.push_str(after);
+        out
+    }
+
+    #[test]
+    fn placeholder_survives_inline_suggestion_where_backspace_fails() {
+        // Ô địa chỉ: đã có "d", gợi ý "antri.com.vn" đang bôi chọn; lõi muốn thay "d" bằng "đ".
+        let plain = plan_replace_with(Strategy::BackspaceThenInsert, 1, "đ", None);
+        assert_eq!(simulate("d", "antri.com.vn", "", &plain), "dđ");
+        let ph = plan_replace_with(Strategy::PlaceholderThenBackspace, 1, "đ", None);
+        assert_eq!(simulate("d", "antri.com.vn", "", &ph), "đ");
+    }
+
+    #[test]
+    fn placeholder_keeps_text_after_caret() {
+        let ph = plan_replace_with(Strategy::PlaceholderThenBackspace, 2, "ặ", None);
+        let out = simulate("TRUOC hoa", "", "c SAU", &ph);
+        assert_eq!(out, "TRUOC hặc SAU");
+        let placeholder = char::from_u32(PLACEHOLDER as u32).unwrap();
+        assert!(!out.contains(placeholder));
     }
 
     #[test]

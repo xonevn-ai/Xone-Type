@@ -5,8 +5,10 @@
 //! cargo run --release -p xone-os-windows --example w1 -- type  --focus <tiêu đề> --wpm W
 //!         (--text "<chuỗi Telex>" | --corpus <số từ>) [--runs R] [--readback select|excel]
 //!         [--prefocus ctrl-l]   (ô địa chỉ trình duyệt)
-//!         [--strategy delete-first|backspace]  (mặc định: tự chọn theo ô đang có tiêu điểm)
+//!         [--strategy placeholder|backspace]  (mặc định: tự chọn theo ứng dụng)
 //! cargo run --release -p xone-os-windows --example w1 -- slow  --focus <tiêu đề> --ms N
+//! cargo run --release -p xone-os-windows --example w1 -- stress --focus <tiêu đề>   (A3)
+//! cargo run --release -p xone-os-windows --example w1 -- mousegen --secs 20          (A4)
 //! cargo run --release -p xone-os-windows --example w1 -- lock  --focus <tiêu đề> [--manual]
 //!         (gõ câu thử → khoá máy (hoặc chờ người dùng khoá/cho ngủ) → mở khoá → gõ lại)
 //! ```
@@ -33,6 +35,7 @@ mod win {
     use std::time::{Duration, Instant};
 
     use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -45,15 +48,20 @@ mod win {
         SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
     };
     use windows_sys::Win32::System::Shutdown::LockWorkStation;
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanExW;
+    use windows_sys::Win32::System::Threading::{
+        AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, GetProcessTimes,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, VkKeyScanExW, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE,
+        MOUSEINPUT,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
         GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
 
     use xone_ime_core::EngineConfig;
-    use xone_os_windows::hook::{HookNotice, WindowsHook};
+    use xone_os_windows::hook::{HookNotice, HookOptions, WindowsHook, PROFILE_PARTS};
     use xone_os_windows::plan::{apply_to_text, Strategy};
     use xone_os_windows::stats::CallbackStats;
     use xone_os_windows::sys::{
@@ -66,6 +74,13 @@ mod win {
     const VK_RETURN: u16 = 0x0D;
     const VK_UP: u16 = 0x26;
     const VK_DELETE: u16 = 0x2E;
+    const VK_F5: u16 = 0x74;
+    const VK_TAB: u16 = 0x09;
+    const VK_END: u16 = 0x23;
+    const VK_MENU: u16 = 0x12;
+    const VK_LWIN: u16 = 0x5B;
+    const VK_ESCAPE: u16 = 0x1B;
+    const PLACEHOLDER_CHAR: char = '\u{202F}';
 
     pub const SENTENCE: &str = "khas hoawcj nghieengj ddaauf thuowngf hoaf software";
 
@@ -156,8 +171,13 @@ mod win {
     }
 
     fn start_hook(reinstalls: Arc<AtomicU64>) -> WindowsHook {
-        WindowsHook::start(
+        start_hook_with(reinstalls, HookOptions::default())
+    }
+
+    fn start_hook_with(reinstalls: Arc<AtomicU64>, options: HookOptions) -> WindowsHook {
+        WindowsHook::start_with(
             EngineConfig::default(),
+            options,
             Box::new(move |n| match n {
                 HookNotice::Reinstalled { ok } => {
                     reinstalls.fetch_add(1, Ordering::AcqRel);
@@ -369,7 +389,12 @@ mod win {
 
     fn readback(mode: &str) -> String {
         match mode {
-            "excel" => {
+            "excel-ac" | "excel" => {
+                if mode == "excel-ac" {
+                    // Bỏ phần AutoComplete của Excel đang bôi chọn sau con trỏ (nếu có).
+                    tap(VK_DELETE, Duration::from_millis(30));
+                    sleep(Duration::from_millis(200));
+                }
                 tap(VK_RETURN, Duration::from_millis(30));
                 sleep(Duration::from_millis(300));
                 tap(VK_UP, Duration::from_millis(30));
@@ -388,7 +413,7 @@ mod win {
     fn clear_field(mode: &str) {
         chord(VK_CONTROL, b'A' as u16);
         tap(VK_DELETE, Duration::from_millis(30));
-        if mode == "excel" {
+        if mode.starts_with("excel") {
             // Ctrl+A rồi Delete xoá cả trang; trở về ô A1.
             chord(VK_CONTROL, 0x24);
         }
@@ -414,10 +439,12 @@ mod win {
         let reinstalls = Arc::new(AtomicU64::new(0));
         let hook = start_hook(Arc::clone(&reinstalls));
         match arg(args, "--strategy").as_deref() {
-            Some("delete-first") => hook.set_strategy(Some(Strategy::DeleteSuggestionFirst)),
+            Some("placeholder") => hook.set_strategy(Some(Strategy::PlaceholderThenBackspace)),
             Some("backspace") => hook.set_strategy(Some(Strategy::BackspaceThenInsert)),
             _ => {}
         }
+        let profile = args.iter().any(|a| a == "--profile");
+        hook.set_profiling(profile);
         let hwnd = focus_window(&focus);
         let app_id = process_name_of(hwnd);
         let saved_clip = clipboard_text();
@@ -428,14 +455,33 @@ mod win {
                 Some(n) => corpus(n.parse().unwrap_or(250), run as u64),
                 None => arg(args, "--text").unwrap_or_else(|| SENTENCE.to_string()),
             };
-            let expected = expected_for(&input, &app_id);
+            let mut expected = expected_for(&input, &app_id);
+            if let Some(around) = arg(args, "--around") {
+                let (left, right) = around.split_once('|').expect("--around \"TRÁI|PHẢI\"");
+                expected = format!("{left}{expected}{right}");
+            }
             if foreground_window() != hwnd {
                 focus_window(&focus);
             }
-            if arg(args, "--prefocus").as_deref() == Some("ctrl-l") {
-                chord(VK_CONTROL, b'L' as u16);
+            match arg(args, "--prefocus").as_deref() {
+                Some("ctrl-l") => chord(VK_CONTROL, b'L' as u16),
+                Some("f5") => {
+                    // Tải lại trang: trang tự đặt văn bản có sẵn và con trỏ.
+                    tap(VK_F5, Duration::from_millis(30));
+                    sleep(Duration::from_millis(2_000));
+                }
+                _ => {}
             }
-            clear_field(&mode);
+            if let Some(seed) = arg(args, "--excel-seed") {
+                clear_field("excel");
+                set_clipboard_text(&seed);
+                chord(VK_CONTROL, b'V' as u16);
+                sleep(Duration::from_millis(300));
+                tap(VK_RETURN, Duration::from_millis(30));
+                sleep(Duration::from_millis(300));
+            } else if !args.iter().any(|a| a == "--no-clear") {
+                clear_field(&mode);
+            }
             hook.reset_stats();
             let t0 = Instant::now();
             if let Err(why) = type_text(&input, wpm, hwnd) {
@@ -447,7 +493,32 @@ mod win {
             let inject = hook.inject_stats();
             sleep(Duration::from_millis(500));
             let actual = normalize(&readback(&mode));
+            // So từng mã ký tự (so chuỗi Rust là so từng code point) và đếm riêng U+202F.
             let ok = actual == expected;
+            let stray = actual.chars().filter(|&c| c == PLACEHOLDER_CHAR).count();
+            if stray > 0 {
+                println!("[w1] CÒN SÓT {stray} ký tự U+202F trong ô!");
+            }
+            if !ok {
+                let pos = actual
+                    .chars()
+                    .zip(expected.chars())
+                    .position(|(a, e)| a != e)
+                    .unwrap_or(actual.chars().count().min(expected.chars().count()));
+                let a: Vec<String> = actual
+                    .chars()
+                    .skip(pos)
+                    .take(6)
+                    .map(|c| format!("U+{:04X}", c as u32))
+                    .collect();
+                let e: Vec<String> = expected
+                    .chars()
+                    .skip(pos)
+                    .take(6)
+                    .map(|c| format!("U+{:04X}", c as u32))
+                    .collect();
+                println!("[w1] lệch từ ký tự #{pos}: hiện {a:?} / kỳ vọng {e:?}");
+            }
             if !ok {
                 fails += 1;
             }
@@ -458,6 +529,11 @@ mod win {
             );
             println!("[w1] {}", fmt_stats(stats));
             println!("[w1] luồng chèn, mỗi SendInput: {}", fmt_stats(inject));
+            if profile {
+                for (name, st) in PROFILE_PARTS.iter().zip(hook.profile_stats()) {
+                    println!("[w1]   phần '{name}': {}", fmt_stats(st));
+                }
+            }
             if words <= 20 || !ok {
                 println!("[w1] hiện ra : {actual}");
                 println!("[w1] kỳ vọng : {expected}");
@@ -488,13 +564,33 @@ mod win {
         drop(hook);
     }
 
+    /// Tổng thời gian CPU (người dùng + nhân) của tiến trình này, tính bằng 100 ns.
+    fn process_cpu_100ns() -> u64 {
+        let z = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+        let f = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        f(k) + f(u)
+    }
+
     fn cmd_hook(args: &[String]) {
         let secs: u64 = arg(args, "--secs")
             .and_then(|v| v.parse().ok())
             .unwrap_or(60);
+        let options = HookOptions {
+            mouse_hook: !args.iter().any(|a| a == "--no-mouse-hook"),
+        };
         let reinstalls = Arc::new(AtomicU64::new(0));
-        let hook = start_hook(Arc::clone(&reinstalls));
-        println!("[w1] hook đang chạy {secs} giây (Telex). Ctrl+C để dừng sớm.");
+        let hook = start_hook_with(Arc::clone(&reinstalls), options);
+        println!(
+            "[w1] hook đang chạy {secs} giây (Telex, hook chuột={}). Ctrl+C để dừng sớm.",
+            options.mouse_hook
+        );
+        let cpu0 = process_cpu_100ns();
+        let wall0 = Instant::now();
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(secs) {
             sleep(Duration::from_secs(10));
@@ -506,6 +602,227 @@ mod win {
                 hook.reinstall_count()
             );
         }
+        let cpu = (process_cpu_100ns() - cpu0) as f64 / 1e7;
+        let wall = wall0.elapsed().as_secs_f64();
+        println!(
+            "[w1] CPU tiến trình: {cpu:.3} s trong {wall:.1} s = {:.3}% một lõi",
+            cpu / wall * 100.0
+        );
+    }
+
+    /// Rê chuột liên tục (bước nhỏ theo vòng tròn) trong `--secs` giây, mỗi 4 ms một bước.
+    fn cmd_mousegen(args: &[String]) {
+        let secs: u64 = arg(args, "--secs")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20);
+        let t0 = Instant::now();
+        let mut i = 0i32;
+        let mut moves = 0u64;
+        while t0.elapsed() < Duration::from_secs(secs) {
+            let (dx, dy) = [(3, 0), (0, 3), (-3, 0), (0, -3)][((i / 10) % 4) as usize];
+            i += 1;
+            let input = [INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx,
+                        dy,
+                        mouseData: 0,
+                        dwFlags: MOUSEEVENTF_MOVE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }];
+            unsafe { SendInput(1, input.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+            moves += 1;
+            sleep(Duration::from_millis(4));
+        }
+        println!("[w1] đã rê chuột {moves} bước trong {secs} s");
+    }
+
+    fn key_down(vk: u16) -> bool {
+        (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
+    }
+
+    /// Gõ thật nhanh (không chờ giữa các phím) để rơi vào lúc còn lô chờ.
+    fn burst(text: &str) {
+        let hkl = foreground_layout();
+        for ch in text.chars() {
+            let code = unsafe { VkKeyScanExW(ch as u16, hkl.raw()) };
+            let vk = (code as u16) & 0xFF;
+            send_vk(vk, false, 0);
+            send_vk(vk, true, 0);
+        }
+    }
+
+    fn cmd_stress(args: &[String]) {
+        let focus = arg(args, "--focus").expect("cần --focus");
+        let reinstalls = Arc::new(AtomicU64::new(0));
+        let hook = start_hook(Arc::clone(&reinstalls));
+        let target = focus_window(&focus);
+        let saved_clip = clipboard_text();
+        let mods = [
+            (VK_SHIFT, "Shift"),
+            (VK_CONTROL, "Ctrl"),
+            (VK_MENU, "Alt"),
+            (VK_LWIN, "Win"),
+        ];
+
+        // 1. Giữ phím bổ trợ đúng lúc còn lô chờ.
+        for (vk, name) in mods {
+            focus_window(&focus);
+            clear_field("select");
+            burst("ddaau");
+            // 'f' sinh lô chèn; phím bổ trợ đi NGAY sau, khi lô còn chờ.
+            burst("f");
+            send_vk(vk, false, 0);
+            if vk == VK_LWIN {
+                // Ctrl xen vào để thả Win không mở menu Start.
+                send_vk(VK_CONTROL, false, 0);
+                send_vk(VK_CONTROL, true, 0);
+            }
+            sleep(Duration::from_millis(5));
+            send_vk(vk, true, 0);
+            sleep(Duration::from_millis(400));
+            if vk == VK_MENU {
+                // Alt đơn bật thanh menu trong Notepad: tắt đi.
+                tap(VK_ESCAPE, Duration::from_millis(20));
+            }
+            let stuck: Vec<&str> = [
+                (VK_SHIFT, "Shift"),
+                (VK_CONTROL, "Ctrl"),
+                (VK_MENU, "Alt"),
+                (VK_LWIN, "LWin"),
+                (0x5C, "RWin"),
+                (b'F' as u16, "F"),
+            ]
+            .iter()
+            .filter(|(v, _)| key_down(*v))
+            .map(|(_, n)| *n)
+            .collect();
+            let text = normalize(&readback("select"));
+            println!(
+                "[w1] A3 giữ {name} khi còn lô chờ: kẹt={stuck:?} hàng_đợi_còn={} ô hiện: {text}",
+                hook.outstanding()
+            );
+        }
+
+        // 2. Ctrl+C / Ctrl+V ngay sau từ có dấu.
+        focus_window(&focus);
+        clear_field("select");
+        burst("ddaauf");
+        chord_fast(VK_CONTROL, b'A' as u16);
+        chord_fast(VK_CONTROL, b'C' as u16);
+        sleep(Duration::from_millis(300));
+        let copied = clipboard_text().unwrap_or_default();
+        tap(VK_END, Duration::from_millis(20));
+        burst("ddi");
+        chord_fast(VK_CONTROL, b'V' as u16);
+        sleep(Duration::from_millis(400));
+        let text = normalize(&readback("select"));
+        println!("[w1] A3 Ctrl+C ngay sau 'ddaauf': clipboard='{copied}' (kỳ vọng 'đầu')");
+        println!("[w1] A3 gõ 'ddi' rồi Ctrl+V ngay: ô hiện '{text}' (kỳ vọng 'đầuđiđầu')");
+
+        // 3. Alt+Tab ngay sau từ có dấu.
+        clear_field("select");
+        burst("ddaauf");
+        chord_fast(VK_MENU, VK_TAB);
+        sleep(Duration::from_millis(600));
+        let away = foreground_window() != target;
+        println!(
+            "[w1] A3 Alt+Tab ngay sau 'ddaauf': đã chuyển cửa sổ={away} (sang '{}')",
+            process_name_of(foreground_window())
+        );
+        focus_window(&focus);
+        let text = normalize(&readback("select"));
+        println!("[w1] A3   ô đích hiện '{text}' (kỳ vọng 'đầu')");
+
+        // 4. Win+D ngay sau từ có dấu.
+        clear_field("select");
+        burst("ddaauf");
+        chord_fast(VK_LWIN, b'D' as u16);
+        sleep(Duration::from_millis(900));
+        let desk = process_name_of(foreground_window());
+        println!("[w1] A3 Win+D ngay sau 'ddaauf': cửa sổ trước mặt thuộc '{desk}' (kỳ vọng explorer.exe)");
+        chord_fast(VK_LWIN, b'D' as u16);
+        sleep(Duration::from_millis(900));
+        focus_window(&focus);
+        let text = normalize(&readback("select"));
+        println!("[w1] A3   ô đích hiện '{text}' (kỳ vọng 'đầu')");
+
+        // 5. SendInput nhận thiếu nét.
+        clear_field("select");
+        hook.fault_short_send_next(1);
+        burst("ddaauf");
+        sleep(Duration::from_millis(300));
+        let out_after = hook.outstanding();
+        let bypass_before = hook.bypass_count();
+        burst(" xin");
+        sleep(Duration::from_millis(1_300));
+        burst(" ddi");
+        sleep(Duration::from_millis(400));
+        let text = normalize(&readback("select"));
+        println!(
+            "[w1] A3 SendInput nhận thiếu: hàng_đợi_còn={out_after} phím_đi_thẳng={} ô hiện '{text}'",
+            hook.bypass_count() - bypass_before
+        );
+
+        // 6. Luồng chèn kẹt 400 ms.
+        clear_field("select");
+        hook.fault_injector_sleep_next(400);
+        let bypass_before = hook.bypass_count();
+        let t = Instant::now();
+        burst("ddaauf");
+        sleep(Duration::from_millis(250));
+        burst(" xin");
+        let burst_ms = t.elapsed().as_millis();
+        sleep(Duration::from_millis(1_300));
+        burst(" ddi");
+        sleep(Duration::from_millis(400));
+        let text = normalize(&readback("select"));
+        println!(
+            "[w1] A3 luồng chèn kẹt 400 ms: phím_đi_thẳng={} (gõ xong sau {burst_ms} ms) hàng_đợi_còn={} ô hiện '{text}'",
+            hook.bypass_count() - bypass_before,
+            hook.outstanding()
+        );
+
+        // 7. Giữ phím 'd' cho lặp 5 giây (30 lần/giây như lặp phím của Windows).
+        clear_field("select");
+        let t = Instant::now();
+        let mut repeats = 0;
+        while t.elapsed() < Duration::from_secs(5) {
+            send_vk(b'D' as u16, false, 0);
+            repeats += 1;
+            sleep(Duration::from_millis(33));
+        }
+        send_vk(b'D' as u16, true, 0);
+        let max_q = hook.outstanding();
+        sleep(Duration::from_millis(300));
+        let q_after = hook.outstanding();
+        let a = normalize(&readback("select"));
+        sleep(Duration::from_millis(1_000));
+        let b = normalize(&readback("select"));
+        println!(
+            "[w1] A3 giữ 'd' 5 s ({repeats} lần lặp): hàng_đợi lúc thả={max_q}, sau 300 ms={q_after}, d_kẹt={}, độ dài ô {} → {} sau 1 s",
+            key_down(b'D' as u16),
+            a.chars().count(),
+            b.chars().count()
+        );
+
+        if let Some(t) = saved_clip {
+            set_clipboard_text(&t);
+        }
+        let _ = target;
+    }
+
+    /// Tổ hợp phím không chờ giữa các nét (để rơi vào lúc còn lô chờ).
+    fn chord_fast(modifier: u16, vk: u16) {
+        send_vk(modifier, false, 0);
+        send_vk(vk, false, 0);
+        send_vk(vk, true, 0);
+        send_vk(modifier, true, 0);
+        sleep(Duration::from_millis(150));
     }
 
     fn cmd_slow(args: &[String]) {
@@ -626,6 +943,8 @@ mod win {
             Some("type") => cmd_type(&args),
             Some("slow") => cmd_slow(&args),
             Some("lock") => cmd_lock(&args),
+            Some("stress") => cmd_stress(&args),
+            Some("mousegen") => cmd_mousegen(&args),
             _ => eprintln!("dùng: w1 hook|type|slow … (xem đầu tệp)"),
         }
     }

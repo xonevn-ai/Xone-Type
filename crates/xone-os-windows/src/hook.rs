@@ -1,29 +1,29 @@
-//! `WH_KEYBOARD_LL` + `WH_MOUSE_LL` trên luồng riêng có vòng lặp thông điệp.
+//! `WH_KEYBOARD_LL` (+ tuỳ chọn `WH_MOUSE_LL`) trên luồng riêng có vòng lặp thông điệp.
 //!
-//! - Phiên gõ (`Session`) chạy NGAY trong callback; chèn bằng MỘT lần `SendInput`, gọi từ
-//!   luồng chèn riêng: đo trên Windows 11, `SendInput` gọi ngay trong callback LL tốn trung vị
-//!   ~2,4 ms (p99 ~5 ms), vượt ngưỡng 2 ms. Callback chỉ nuốt phím và đẩy lô chèn vào hàng đợi.
-//! - Giữ thứ tự: khi còn lô chèn chưa gửi xong, mọi phím thật tới sau (kể cả nét nhả và phím
-//!   bổ trợ) cũng bị nuốt và phát lại qua cùng hàng đợi, nên ứng dụng nhận đúng thứ tự gõ.
-//! - Sự kiện tự chèn mang `XONE_INJECT_TAG` trong `dwExtraInfo` và được bỏ qua.
-//! - Windows lặng lẽ gỡ hook LL khi callback quá `LowLevelHooksTimeout` và không báo gì.
-//!   Cơ chế phát hiện: mỗi `PROBE_INTERVAL_MS` luồng hook gửi một phím dò (mã chưa gán, dấu
-//!   `XONE_PROBE_TAG`); hook còn sống thì nuốt phím dò và ghi nhận. Lượt sau thấy phím dò trước
-//!   chưa tới mà `SendInput` đã nhận → gắn lại hook. Khi máy khoá, `SendInput` không nhận nét
-//!   nào nên không tính là mất hook; mở khoá xong lượt dò kế tiếp sẽ kiểm lại.
+//! - Phiên gõ (`Session`) chạy NGAY trong callback. Chèn bằng MỘT lần `SendInput` cho mỗi lô,
+//!   gọi từ luồng `xone-injector`: đo trên Windows 11, `SendInput` mất trung vị ~2,4 ms (p99
+//!   ~5 ms), gọi trong callback sẽ vượt ngưỡng 2 ms.
+//! - Thứ tự giữa phím thật và chữ tự chèn do `gate::Gate` giữ (xem giải thích ở đó).
+//! - Sự kiện tự chèn mang `XONE_INJECT_TAG` trong `dwExtraInfo`; phím dò mang `XONE_PROBE_TAG`.
+//! - Windows lặng lẽ gỡ hook LL khi callback quá `LowLevelHooksTimeout`. Phát hiện: mỗi giây so
+//!   `GetLastInputInfo` (lần nhập liệu cuối của hệ thống) với lần cuối hook thấy sự kiện. Chỉ
+//!   khi hệ thống có nhập liệu MỚI HƠN mà hook không thấy mới gửi MỘT phím dò; phím dò không tới
+//!   thì gắn lại. Máy rảnh thì không phát phím nào, nên không ảnh hưởng tự tắt màn hình/khoá/ngủ.
 //! - Đổi cửa sổ (`EVENT_SYSTEM_FOREGROUND`) và nhấp chuột xoá bộ đệm qua `Session`.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW,
     UnhookWindowsHookEx, EVENT_SYSTEM_FOREGROUND, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
@@ -36,18 +36,34 @@ use xone_ime_core::EngineConfig;
 use xone_session::{is_boundary_char, Session, SessionAction, SessionEvent};
 use zeroize::Zeroizing;
 
+use crate::gate::{Gate, GateState};
 use crate::keys::{classify_vk, KeyClass, ModState, VK_E, VK_PACKET, VK_PROBE};
 use crate::plan::{plan_replace_with, Step, Strategy, Stroke};
 use crate::stats::{CallbackStats, LatencyRing};
 use crate::sys::{
-    focus_in_chromium_browser_ui, foreground_layout, foreground_window, process_name_of,
-    send_steps, send_vk, to_unicode, TextResult, Window,
+    foreground_layout, foreground_window, process_name_of, send_steps, send_vk, to_unicode,
+    TextResult, Window,
 };
 use crate::{XONE_INJECT_TAG, XONE_PROBE_TAG};
 
-pub const PROBE_INTERVAL_MS: u32 = 2_000;
+/// Chu kỳ kiểm hook còn sống (không phát phím nào nếu hook vẫn thấy mọi nhập liệu).
+pub const LIVENESS_TICK_MS: u32 = 1_000;
+/// Hệ thống có nhập liệu mới hơn lần cuối hook thấy quá mức này thì mới nghi hook mất.
+const LIVENESS_SLACK_MS: u32 = 500;
+/// Phím dò không tới trong khoảng này thì gắn lại.
+const PROBE_TIMEOUT_MS: u64 = 1_000;
 const WM_XONE_STOP: u32 = WM_APP + 1;
 const WM_XONE_REINSTALL: u32 = WM_APP + 2;
+
+/// Tiến trình trình duyệt: ô địa chỉ có gợi ý nội tuyến nên dùng `PlaceholderThenBackspace`.
+const PLACEHOLDER_APPS: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "firefox.exe",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookNotice {
@@ -59,30 +75,64 @@ pub enum HookNotice {
     },
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HookOptions {
+    /// Gắn `WH_MOUSE_LL` để biết nhấp chuột (xoá bộ đệm).
+    pub mouse_hook: bool,
+}
+
+impl Default for HookOptions {
+    fn default() -> Self {
+        Self { mouse_hook: true }
+    }
+}
+
+/// Các phần đo tách trong callback (A5), theo thứ tự.
+pub const PROFILE_PARTS: [&str; 6] = [
+    "chờ khoá Local",
+    "GetForegroundWindow+GetKeyboardLayout",
+    "ToUnicodeEx",
+    "chờ khoá Session",
+    "lõi Session::handle",
+    "dựng lô + xếp hàng",
+];
+
 struct Local {
     mods: ModState,
     /// Vừa có phím chết: phím chữ kế tiếp do ứng dụng tự ghép, ta không đưa vào lõi.
     dead_pending: bool,
 }
 
+struct Job {
+    epoch: u64,
+    steps: Zeroizing<Vec<Step>>,
+}
+
 struct Shared {
     session: Mutex<Session>,
     local: Mutex<Local>,
+    gate: Mutex<Gate>,
     latencies: Mutex<LatencyRing>,
-    /// Riêng phần `SendInput` trong các callback có chèn.
     inject_latencies: Mutex<LatencyRing>,
+    profile: AtomicBool,
+    parts: Mutex<Vec<LatencyRing>>,
     kb_hook: AtomicPtr<core::ffi::c_void>,
     mouse_hook: AtomicPtr<core::ffi::c_void>,
+    options: HookOptions,
+    /// `GetTickCount` lần cuối hook (phím hoặc chuột) thấy một sự kiện.
+    last_seen_tick: AtomicU32,
     probes_sent: AtomicU64,
     probes_seen: AtomicU64,
     reinstalls: AtomicU64,
+    bypass_events: AtomicU64,
     fault_sleep_ms: AtomicU32,
-    /// Cách chèn: 0 = tự chọn (bỏ gợi ý trước khi tiêu điểm ở giao diện trình duyệt Chromium,
-    /// còn lại xoá lùi rồi chèn), 1 = luôn bỏ gợi ý trước, 2 = luôn xoá lùi rồi chèn.
+    /// Ép số nét `SendInput` "nhận" ít hơn (chỉ để thử A3). 0 = tắt.
+    fault_short_send: AtomicU32,
+    /// Ép luồng chèn ngủ trước lô kế tiếp (chỉ để thử A3). 0 = tắt.
+    fault_injector_sleep_ms: AtomicU32,
+    /// 0 = tự chọn theo ứng dụng, 1 = luôn ký tự tạm, 2 = luôn xoá lùi rồi chèn.
     strategy: AtomicU32,
-    /// Số lô đã đẩy vào hàng đợi mà luồng chèn chưa gửi xong.
-    pending: AtomicUsize,
-    injector: mpsc::Sender<Zeroizing<Vec<Step>>>,
+    injector: mpsc::Sender<Job>,
     on_notice: Box<dyn Fn(HookNotice) + Send + Sync>,
 }
 
@@ -100,6 +150,23 @@ fn active() -> Option<&'static Shared> {
     }
 }
 
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn tick() -> u32 {
+    // SAFETY: không tham số.
+    unsafe { GetTickCount() }
+}
+
+fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| {
+        m.clear_poison();
+        p.into_inner()
+    })
+}
+
 fn lock_session(m: &Mutex<Session>) -> MutexGuard<'_, Session> {
     match m.lock() {
         Ok(g) => g,
@@ -113,24 +180,10 @@ fn lock_session(m: &Mutex<Session>) -> MutexGuard<'_, Session> {
     }
 }
 
-fn lock_local(m: &Mutex<Local>) -> MutexGuard<'_, Local> {
-    m.lock().unwrap_or_else(|p| {
-        m.clear_poison();
-        p.into_inner()
-    })
-}
-
 enum Decision {
     Pass,
     Swallow,
     Inject(Zeroizing<Vec<Step>>),
-}
-
-fn enqueue(shared: &Shared, steps: Zeroizing<Vec<Step>>) {
-    shared.pending.fetch_add(1, Ordering::AcqRel);
-    if shared.injector.send(steps).is_err() {
-        shared.pending.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 fn replay_of(kb: &KBDLLHOOKSTRUCT) -> Step {
@@ -152,9 +205,45 @@ fn classify_char(ch: char, more: bool) -> SessionEvent {
     }
 }
 
+/// Cách chèn cho ứng dụng `app_id` (tên tệp chạy, chữ thường).
+pub fn strategy_for_app(app_id: &str) -> Strategy {
+    if PLACEHOLDER_APPS.contains(&app_id) {
+        Strategy::PlaceholderThenBackspace
+    } else {
+        Strategy::BackspaceThenInsert
+    }
+}
+
+struct Profiler<'a> {
+    shared: &'a Shared,
+    on: bool,
+    last: Instant,
+}
+
+impl Profiler<'_> {
+    fn mark(&mut self, part: usize) {
+        if !self.on {
+            return;
+        }
+        let now = Instant::now();
+        let ns = now.duration_since(self.last).as_nanos() as u64;
+        self.last = now;
+        if let Ok(mut parts) = self.shared.parts.try_lock() {
+            if let Some(r) = parts.get_mut(part) {
+                r.push(ns);
+            }
+        }
+    }
+}
+
 fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
     let up = kb.flags & LLKHF_UP != 0;
     let vk = kb.vkCode as u16;
+    let mut prof = Profiler {
+        shared,
+        on: shared.profile.load(Ordering::Relaxed),
+        last: Instant::now(),
+    };
 
     if vk == VK_PACKET {
         // Phần mềm khác chèn Unicode: văn bản đổi mà ta không biết, bỏ bộ đệm.
@@ -164,7 +253,8 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
         return Decision::Pass;
     }
 
-    let mut local = lock_local(&shared.local);
+    let mut local = lock_recover(&shared.local);
+    prof.mark(0);
     let before = local.mods.session_mods();
     if local.mods.update(vk, kb.scanCode, up) {
         let after = local.mods.session_mods();
@@ -200,26 +290,38 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
             KeyClass::Tab => SessionEvent::Boundary('\t'),
             KeyClass::Navigation => SessionEvent::Navigation,
             KeyClass::Ignore => return Decision::Pass,
-            KeyClass::Text => match to_unicode(vk, kb.scanCode, &mods, foreground_layout()) {
-                TextResult::Dead => {
-                    local.dead_pending = true;
-                    SessionEvent::Navigation
-                }
-                TextResult::Char { ch, more } => {
-                    if std::mem::take(&mut local.dead_pending) {
+            KeyClass::Text => {
+                let layout = foreground_layout();
+                prof.mark(1);
+                let text = to_unicode(vk, kb.scanCode, &mods, layout);
+                prof.mark(2);
+                match text {
+                    TextResult::Dead => {
+                        local.dead_pending = true;
                         SessionEvent::Navigation
-                    } else {
-                        classify_char(ch, more)
                     }
+                    TextResult::Char { ch, more } => {
+                        if std::mem::take(&mut local.dead_pending) {
+                            SessionEvent::Navigation
+                        } else {
+                            classify_char(ch, more)
+                        }
+                    }
+                    TextResult::None => return Decision::Pass,
                 }
-                TextResult::None => return Decision::Pass,
-            },
+            }
         }
     };
     drop(local);
 
-    let action = lock_session(&shared.session).handle(event);
-    match action {
+    let mut session = lock_session(&shared.session);
+    prof.mark(3);
+    let action = session.handle(event);
+    let app_strategy = strategy_for_app(session.current_app());
+    drop(session);
+    prof.mark(4);
+
+    let decision = match action {
         SessionAction::PassThrough => Decision::Pass,
         SessionAction::ToggledEnabled(on) => {
             (shared.on_notice)(HookNotice::ToggledEnabled(on));
@@ -243,19 +345,27 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
                     extended: kb.flags & LLKHF_EXTENDED != 0,
                 })
             };
-            let delete_first = match shared.strategy.load(Ordering::Relaxed) {
-                1 => true,
-                2 => false,
-                _ => delete > 0 && focus_in_chromium_browser_ui(),
-            };
-            let strategy = if delete_first {
-                Strategy::DeleteSuggestionFirst
-            } else {
-                Strategy::BackspaceThenInsert
+            let strategy = match shared.strategy.load(Ordering::Relaxed) {
+                1 => Strategy::PlaceholderThenBackspace,
+                2 => Strategy::BackspaceThenInsert,
+                _ => app_strategy,
             };
             Decision::Inject(plan_replace_with(strategy, delete, &insert, replay))
         }
+    };
+    prof.mark(5);
+    decision
+}
+
+/// Đẩy lô vào hàng đợi; `false` nếu luồng chèn đã chết.
+fn enqueue(shared: &Shared, gate: &mut Gate, steps: Zeroizing<Vec<Step>>) -> bool {
+    let n = steps.len();
+    let epoch = gate.on_enqueue(n, now_ms());
+    if shared.injector.send(Job { epoch, steps }).is_err() {
+        gate.on_enqueue_failed(now_ms());
+        return false;
     }
+    true
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -267,6 +377,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     };
     // SAFETY: với HC_ACTION, `lparam` trỏ tới KBDLLHOOKSTRUCT hợp lệ trong suốt lời gọi.
     let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+    shared.last_seen_tick.store(tick(), Ordering::Release);
 
     if kb.dwExtraInfo == XONE_PROBE_TAG {
         if kb.vkCode as u16 == VK_PROBE {
@@ -275,6 +386,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         return 1;
     }
     if kb.dwExtraInfo == XONE_INJECT_TAG {
+        lock_recover(&shared.gate).on_injected_seen(now_ms());
         return CallNextHookEx(null_mut(), code, wparam, lparam);
     }
 
@@ -284,22 +396,52 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         // Chỉ dùng khi thử: cố tình làm callback chậm để đo Windows có gỡ hook không.
         thread::sleep(Duration::from_millis(fault as u64));
     }
-    let decision = catch_unwind(AssertUnwindSafe(|| handle_key(shared, kb)));
-    let result = match decision {
-        Ok(Decision::Swallow) => 1,
-        Ok(Decision::Inject(steps)) => {
-            enqueue(shared, steps);
-            1
-        }
-        Ok(Decision::Pass) if shared.pending.load(Ordering::Acquire) > 0 => {
-            // Còn lô chèn chưa gửi: phím này phải tới SAU lô đó.
-            enqueue(shared, Zeroizing::new(vec![replay_of(kb)]));
-            1
-        }
-        Ok(Decision::Pass) => CallNextHookEx(null_mut(), code, wparam, lparam),
-        Err(_) => {
+
+    let state = {
+        let mut gate = lock_recover(&shared.gate);
+        let st = gate.state(now_ms());
+        if gate.take_reset_request() {
             lock_session(&shared.session).reset();
-            CallNextHookEx(null_mut(), code, wparam, lparam)
+        }
+        st
+    };
+    let result = if state == GateState::Bypass {
+        // Sau sự cố hàng đợi: chỉ theo dõi phím bổ trợ, cho mọi phím đi thẳng.
+        shared.bypass_events.fetch_add(1, Ordering::Relaxed);
+        lock_recover(&shared.local).mods.update(
+            kb.vkCode as u16,
+            kb.scanCode,
+            kb.flags & LLKHF_UP != 0,
+        );
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    } else {
+        let decision = catch_unwind(AssertUnwindSafe(|| handle_key(shared, kb)));
+        let mut gate = lock_recover(&shared.gate);
+        // Kiểm lại dưới khoá: chỉ luồng hook tăng bộ đếm, nên trạng thái chỉ có thể đã GIẢM.
+        let busy = gate.state(now_ms()) == GateState::Busy;
+        match decision {
+            Ok(Decision::Swallow) => 1,
+            Ok(Decision::Inject(steps)) => {
+                if enqueue(shared, &mut gate, steps) {
+                    1
+                } else {
+                    lock_session(&shared.session).reset();
+                    CallNextHookEx(null_mut(), code, wparam, lparam)
+                }
+            }
+            Ok(Decision::Pass) if busy => {
+                // Còn nét chèn chưa đi qua hook: phím này phải tới SAU chúng.
+                if enqueue(shared, &mut gate, Zeroizing::new(vec![replay_of(kb)])) {
+                    1
+                } else {
+                    CallNextHookEx(null_mut(), code, wparam, lparam)
+                }
+            }
+            Ok(Decision::Pass) => CallNextHookEx(null_mut(), code, wparam, lparam),
+            Err(_) => {
+                lock_session(&shared.session).reset();
+                CallNextHookEx(null_mut(), code, wparam, lparam)
+            }
         }
     };
     if let Ok(mut ring) = shared.latencies.try_lock() {
@@ -308,23 +450,35 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     result
 }
 
-fn injector_thread(weak: std::sync::Weak<Shared>, rx: mpsc::Receiver<Zeroizing<Vec<Step>>>) {
-    while let Ok(steps) = rx.recv() {
-        let t0 = Instant::now();
-        send_steps(&steps, XONE_INJECT_TAG);
-        let ns = t0.elapsed().as_nanos() as u64;
-        drop(steps);
+fn injector_thread(weak: std::sync::Weak<Shared>, rx: mpsc::Receiver<Job>) {
+    while let Ok(job) = rx.recv() {
         let Some(shared) = weak.upgrade() else { break };
-        if let Ok(mut ring) = shared.inject_latencies.try_lock() {
-            ring.push(ns);
+        let sleep_ms = shared.fault_injector_sleep_ms.swap(0, Ordering::AcqRel);
+        if sleep_ms > 0 {
+            thread::sleep(Duration::from_millis(sleep_ms as u64));
         }
-        shared.pending.fetch_sub(1, Ordering::AcqRel);
+        if !lock_recover(&shared.gate).is_current(job.epoch) {
+            // Lô thuộc thế hệ trước sự cố: bỏ, không gửi.
+            continue;
+        }
+        let short = shared.fault_short_send.swap(0, Ordering::AcqRel) as usize;
+        let to_send = if short > 0 {
+            &job.steps[..short.min(job.steps.len())]
+        } else {
+            &job.steps[..]
+        };
+        let t0 = Instant::now();
+        let sent = send_steps(to_send, XONE_INJECT_TAG) as usize;
+        let ns = t0.elapsed().as_nanos() as u64;
+        lock_recover(&shared.gate).on_sent(job.epoch, job.steps.len(), sent, now_ms());
+        lock_recover(&shared.inject_latencies).push(ns);
     }
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         if let Some(shared) = active() {
+            shared.last_seen_tick.store(tick(), Ordering::Release);
             let msg = wparam as u32;
             if matches!(
                 msg,
@@ -350,7 +504,7 @@ unsafe extern "system" fn foreground_proc(
 ) {
     let Some(shared) = active() else { return };
     let app_id = process_name_of(Window::from_raw(hwnd));
-    lock_local(&shared.local).dead_pending = false;
+    lock_recover(&shared.local).dead_pending = false;
     let action = lock_session(&shared.session).handle(SessionEvent::FocusChanged { app_id });
     if let SessionAction::ToggledEnabled(on) = action {
         (shared.on_notice)(HookNotice::ToggledEnabled(on));
@@ -361,18 +515,14 @@ fn install_hooks(shared: &Shared) -> bool {
     // SAFETY: tham số hợp lệ; tay cầm cũ (nếu còn) được gỡ trước khi thay.
     unsafe {
         let hmod = GetModuleHandleW(null_mut());
-        let old = shared.kb_hook.swap(null_mut(), Ordering::AcqRel);
-        if !old.is_null() {
-            UnhookWindowsHookEx(old as HHOOK);
-        }
-        let old = shared.mouse_hook.swap(null_mut(), Ordering::AcqRel);
-        if !old.is_null() {
-            UnhookWindowsHookEx(old as HHOOK);
-        }
+        uninstall_hooks(shared);
         let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), hmod, 0);
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0);
         shared.kb_hook.store(kb, Ordering::Release);
-        shared.mouse_hook.store(mouse, Ordering::Release);
+        if shared.options.mouse_hook {
+            let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hmod, 0);
+            shared.mouse_hook.store(mouse, Ordering::Release);
+        }
+        shared.last_seen_tick.store(tick(), Ordering::Release);
         !kb.is_null()
     }
 }
@@ -389,29 +539,66 @@ fn uninstall_hooks(shared: &Shared) {
     }
 }
 
-/// Lượt dò: kiểm lượt trước rồi gửi phím dò mới. Trả về `true` nếu vừa gắn lại hook.
-fn probe_tick(shared: &Shared) -> bool {
-    let sent = shared.probes_sent.load(Ordering::Acquire);
-    let seen = shared.probes_seen.load(Ordering::Acquire);
-    let mut reinstalled = false;
-    if sent > seen {
-        let ok = install_hooks(shared);
-        shared.reinstalls.fetch_add(1, Ordering::AcqRel);
-        shared.probes_seen.store(sent, Ordering::Release);
-        lock_session(&shared.session).reset();
-        *lock_local(&shared.local) = Local {
-            mods: ModState::default(),
-            dead_pending: false,
+fn reinstall(shared: &Shared) {
+    let ok = install_hooks(shared);
+    shared.reinstalls.fetch_add(1, Ordering::AcqRel);
+    lock_session(&shared.session).reset();
+    *lock_recover(&shared.local) = Local {
+        mods: ModState::default(),
+        dead_pending: false,
+    };
+    (shared.on_notice)(HookNotice::Reinstalled { ok });
+}
+
+/// Lần nhập liệu cuối của hệ thống (`GetTickCount`), `None` nếu không đọc được.
+fn last_input_tick() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: cấu trúc cục bộ đặt đúng `cbSize`.
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+}
+
+#[derive(Default)]
+struct Liveness {
+    /// Phím dò đang chờ: (số `probes_seen` lúc gửi, thời điểm gửi).
+    probe: Option<(u64, u64)>,
+}
+
+impl Liveness {
+    fn tick(&mut self, shared: &Shared) {
+        let Some(last_input) = last_input_tick() else {
+            return;
         };
-        (shared.on_notice)(HookNotice::Reinstalled { ok });
-        reinstalled = true;
+        let seen = shared.last_seen_tick.load(Ordering::Acquire);
+        // `wrapping_sub` vì GetTickCount quay vòng sau ~49 ngày.
+        let lag = last_input.wrapping_sub(seen) as i32;
+        let stale = lag > LIVENESS_SLACK_MS as i32;
+
+        if let Some((seen_before, sent_at)) = self.probe {
+            if shared.probes_seen.load(Ordering::Acquire) > seen_before {
+                self.probe = None;
+                // Hook phím còn sống. Nếu vẫn lệch, phần lệch là chuột: hook chuột đã mất.
+                if stale && shared.options.mouse_hook {
+                    reinstall(shared);
+                }
+            } else if now_ms().saturating_sub(sent_at) > PROBE_TIMEOUT_MS {
+                self.probe = None;
+                reinstall(shared);
+            }
+            return;
+        }
+        if stale {
+            let seen_before = shared.probes_seen.load(Ordering::Acquire);
+            // Chỉ nét nhả của mã chưa gán: hook nuốt; nếu hook đã mất, ứng dụng nhận một nét
+            // nhả vô hại. Máy đang khoá thì `SendInput` không nhận nét nào: không tính.
+            if send_vk(VK_PROBE, true, XONE_PROBE_TAG) == 1 {
+                shared.probes_sent.fetch_add(1, Ordering::AcqRel);
+                self.probe = Some((seen_before, now_ms()));
+            }
+        }
     }
-    // Chỉ nét nhả: hook nuốt nên ứng dụng không thấy; nếu hook đã mất thì ứng dụng nhận một nét
-    // nhả của phím chưa gán, vô hại.
-    if send_vk(VK_PROBE, true, XONE_PROBE_TAG) == 1 {
-        shared.probes_sent.fetch_add(1, Ordering::AcqRel);
-    }
-    reinstalled
 }
 
 pub struct WindowsHook {
@@ -429,32 +616,41 @@ impl WindowsHook {
         cfg: EngineConfig,
         on_notice: Box<dyn Fn(HookNotice) + Send + Sync>,
     ) -> Result<Self, &'static str> {
-        let (inject_tx, inject_rx) = mpsc::channel::<Zeroizing<Vec<Step>>>();
+        Self::start_with(cfg, HookOptions::default(), on_notice)
+    }
+
+    pub fn start_with(
+        cfg: EngineConfig,
+        options: HookOptions,
+        on_notice: Box<dyn Fn(HookNotice) + Send + Sync>,
+    ) -> Result<Self, &'static str> {
+        let (inject_tx, inject_rx) = mpsc::channel::<Job>();
         let shared = Arc::new(Shared {
             session: Mutex::new(Session::new(cfg)),
             local: Mutex::new(Local {
                 mods: ModState::default(),
                 dead_pending: false,
             }),
+            gate: Mutex::new(Gate::default()),
             latencies: Mutex::new(LatencyRing::default()),
             inject_latencies: Mutex::new(LatencyRing::default()),
+            profile: AtomicBool::new(false),
+            parts: Mutex::new(Vec::new()),
             kb_hook: AtomicPtr::new(null_mut()),
             mouse_hook: AtomicPtr::new(null_mut()),
+            options,
+            last_seen_tick: AtomicU32::new(tick()),
             probes_sent: AtomicU64::new(0),
             probes_seen: AtomicU64::new(0),
             reinstalls: AtomicU64::new(0),
+            bypass_events: AtomicU64::new(0),
             fault_sleep_ms: AtomicU32::new(0),
+            fault_short_send: AtomicU32::new(0),
+            fault_injector_sleep_ms: AtomicU32::new(0),
             strategy: AtomicU32::new(0),
-            pending: AtomicUsize::new(0),
             injector: inject_tx,
             on_notice,
         });
-        // Luồng chèn tự thoát khi `Shared` (giữ đầu gửi của kênh) được giải phóng.
-        let weak = Arc::downgrade(&shared);
-        thread::Builder::new()
-            .name("xone-injector".into())
-            .spawn(move || injector_thread(weak, inject_rx))
-            .map_err(|_| "Không tạo được luồng chèn")?;
         let raw = Arc::into_raw(Arc::clone(&shared));
         if ACTIVE
             .compare_exchange(
@@ -469,19 +665,31 @@ impl WindowsHook {
             unsafe { drop(Arc::from_raw(raw)) };
             return Err("Đã có một hook XONE trong tiến trình này");
         }
+        let fail = |e: &'static str| {
+            ACTIVE.store(null_mut(), Ordering::Release);
+            // SAFETY: `raw` chưa trao cho luồng nào còn sống.
+            unsafe { drop(Arc::from_raw(raw)) };
+            Err(e)
+        };
+
+        // Luồng chèn tự thoát khi `Shared` (giữ đầu gửi của kênh) được giải phóng.
+        let weak = Arc::downgrade(&shared);
+        if thread::Builder::new()
+            .name("xone-injector".into())
+            .spawn(move || injector_thread(weak, inject_rx))
+            .is_err()
+        {
+            return fail("Không tạo được luồng chèn");
+        }
 
         let (tx, rx) = mpsc::channel::<Result<u32, &'static str>>();
         let shared_t = Arc::clone(&shared);
-        let spawn = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name("xone-ll-hook".into())
-            .spawn(move || hook_thread(shared_t, tx));
-        let handle = match spawn {
+            .spawn(move || hook_thread(shared_t, tx))
+        {
             Ok(h) => h,
-            Err(_) => {
-                ACTIVE.store(null_mut(), Ordering::Release);
-                unsafe { drop(Arc::from_raw(raw)) };
-                return Err("Không tạo được luồng hook");
-            }
+            Err(_) => return fail("Không tạo được luồng hook"),
         };
         match rx.recv() {
             Ok(Ok(thread_id)) => Ok(Self {
@@ -492,15 +700,11 @@ impl WindowsHook {
             }),
             Ok(Err(e)) => {
                 let _ = handle.join();
-                ACTIVE.store(null_mut(), Ordering::Release);
-                unsafe { drop(Arc::from_raw(raw)) };
-                Err(e)
+                fail(e)
             }
             Err(_) => {
                 let _ = handle.join();
-                ACTIVE.store(null_mut(), Ordering::Release);
-                unsafe { drop(Arc::from_raw(raw)) };
-                Err("Luồng hook thoát bất ngờ")
+                fail("Luồng hook thoát bất ngờ")
             }
         }
     }
@@ -510,40 +714,58 @@ impl WindowsHook {
     }
 
     pub fn callback_stats(&self) -> CallbackStats {
-        self.shared
-            .latencies
-            .lock()
-            .map(|r| r.stats())
-            .unwrap_or_default()
+        lock_recover(&self.shared.latencies).stats()
     }
 
     /// Thời gian mỗi lần `SendInput` trên luồng chèn (không nằm trong callback).
     pub fn inject_stats(&self) -> CallbackStats {
-        self.shared
-            .inject_latencies
-            .lock()
-            .map(|r| r.stats())
-            .unwrap_or_default()
+        lock_recover(&self.shared.inject_latencies).stats()
     }
 
     pub fn reset_stats(&self) {
-        for m in [&self.shared.latencies, &self.shared.inject_latencies] {
-            if let Ok(mut r) = m.lock() {
-                r.clear();
-            }
+        lock_recover(&self.shared.latencies).clear();
+        lock_recover(&self.shared.inject_latencies).clear();
+        for r in lock_recover(&self.shared.parts).iter_mut() {
+            r.clear();
         }
+    }
+
+    /// Bật đo tách từng phần của callback (`PROFILE_PARTS`).
+    pub fn set_profiling(&self, on: bool) {
+        let mut parts = lock_recover(&self.shared.parts);
+        if on && parts.is_empty() {
+            parts.extend((0..PROFILE_PARTS.len()).map(|_| LatencyRing::default()));
+        }
+        self.shared.profile.store(on, Ordering::Relaxed);
+    }
+
+    pub fn profile_stats(&self) -> Vec<CallbackStats> {
+        lock_recover(&self.shared.parts)
+            .iter()
+            .map(|r| r.stats())
+            .collect()
     }
 
     pub fn reinstall_count(&self) -> u64 {
         self.shared.reinstalls.load(Ordering::Acquire)
     }
 
-    /// Số phím dò đã gửi và đã thấy (hook còn sống thì hai số bằng nhau hoặc lệch 1).
+    /// (phím dò đã gửi, đã thấy).
     pub fn probe_counts(&self) -> (u64, u64) {
         (
             self.shared.probes_sent.load(Ordering::Acquire),
             self.shared.probes_seen.load(Ordering::Acquire),
         )
+    }
+
+    /// Số phím đã cho đi thẳng do hàng đợi gặp sự cố.
+    pub fn bypass_count(&self) -> u64 {
+        self.shared.bypass_events.load(Ordering::Relaxed)
+    }
+
+    /// Số nét đã chèn mà hook chưa thấy đi qua (0 khi rảnh).
+    pub fn outstanding(&self) -> u64 {
+        lock_recover(&self.shared.gate).outstanding()
     }
 
     /// Yêu cầu luồng hook gắn lại ngay (ví dụ khi nhận thông báo mở khoá máy).
@@ -552,11 +774,11 @@ impl WindowsHook {
         unsafe { PostThreadMessageW(self.thread_id, WM_XONE_REINSTALL, 0, 0) };
     }
 
-    /// Ép một cách chèn cho mọi ô (`None` = tự chọn theo ô đang có tiêu điểm, mặc định).
+    /// Ép một cách chèn cho mọi ô (`None` = tự chọn theo ứng dụng, mặc định).
     pub fn set_strategy(&self, strategy: Option<Strategy>) {
         let v = match strategy {
             None => 0,
-            Some(Strategy::DeleteSuggestionFirst) => 1,
+            Some(Strategy::PlaceholderThenBackspace) => 1,
             Some(Strategy::BackspaceThenInsert) => 2,
         };
         self.shared.strategy.store(v, Ordering::Relaxed);
@@ -570,6 +792,18 @@ impl WindowsHook {
     /// CHỈ ĐỂ THỬ: callback phím kế tiếp ngủ `ms` mili giây để đo Windows có gỡ hook không.
     pub fn fault_sleep_next_key(&self, ms: u32) {
         self.shared.fault_sleep_ms.store(ms, Ordering::Release);
+    }
+
+    /// CHỈ ĐỂ THỬ: lô kế tiếp chỉ gửi `n` nét đầu (giả lập `SendInput` nhận thiếu).
+    pub fn fault_short_send_next(&self, n: u32) {
+        self.shared.fault_short_send.store(n, Ordering::Release);
+    }
+
+    /// CHỈ ĐỂ THỬ: luồng chèn ngủ `ms` trước lô kế tiếp (giả lập luồng chèn kẹt).
+    pub fn fault_injector_sleep_next(&self, ms: u32) {
+        self.shared
+            .fault_injector_sleep_ms
+            .store(ms, Ordering::Release);
     }
 }
 
@@ -591,13 +825,13 @@ fn hook_thread(shared: Arc<Shared>, tx: mpsc::Sender<Result<u32, &'static str>>)
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        let timer = SetTimer(null_mut(), 0, PROBE_INTERVAL_MS, None);
+        let timer = SetTimer(null_mut(), 0, LIVENESS_TICK_MS, None);
         // Báo ứng dụng đang dùng lúc khởi động.
-        let fg = foreground_window();
-        let app_id = process_name_of(fg);
+        let app_id = process_name_of(foreground_window());
         lock_session(&shared.session).handle(SessionEvent::FocusChanged { app_id });
         let _ = tx.send(Ok(tid));
 
+        let mut liveness = Liveness::default();
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let r = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -605,15 +839,8 @@ fn hook_thread(shared: Arc<Shared>, tx: mpsc::Sender<Result<u32, &'static str>>)
                 break;
             }
             match msg.message {
-                WM_TIMER => {
-                    probe_tick(&shared);
-                }
-                WM_XONE_REINSTALL => {
-                    let ok = install_hooks(&shared);
-                    shared.reinstalls.fetch_add(1, Ordering::AcqRel);
-                    lock_session(&shared.session).reset();
-                    (shared.on_notice)(HookNotice::Reinstalled { ok });
-                }
+                WM_TIMER => liveness.tick(&shared),
+                WM_XONE_REINSTALL => reinstall(&shared),
                 WM_XONE_STOP => break,
                 _ => {}
             }
@@ -639,5 +866,30 @@ impl Drop for WindowsHook {
         ACTIVE.store(null_mut(), Ordering::Release);
         // SAFETY: luồng hook đã thoát và `ACTIVE` đã rỗng; không còn callback nào dùng `raw`.
         unsafe { drop(Arc::from_raw(self.raw)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browsers_use_placeholder_others_default() {
+        assert_eq!(
+            strategy_for_app("chrome.exe"),
+            Strategy::PlaceholderThenBackspace
+        );
+        assert_eq!(
+            strategy_for_app("msedge.exe"),
+            Strategy::PlaceholderThenBackspace
+        );
+        assert_eq!(
+            strategy_for_app("notepad.exe"),
+            Strategy::BackspaceThenInsert
+        );
+        assert_eq!(
+            strategy_for_app("winword.exe"),
+            Strategy::BackspaceThenInsert
+        );
     }
 }

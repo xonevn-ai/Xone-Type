@@ -12,11 +12,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, SendInput, ToUnicodeEx, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use crate::keys::{ModState, VK_BACK, VK_DELETE};
+use crate::keys::{ModState, VK_BACK};
 use crate::plan::{Step, Stroke};
 
 /// Cờ `ToUnicodeEx`: không đổi trạng thái bàn phím trong nhân (Windows 10 1607 trở lên), nhờ đó
@@ -49,7 +47,6 @@ pub fn send_steps(steps: &[Step], extra: usize) -> u32 {
         let up = if s.up { KEYEVENTF_KEYUP } else { 0 };
         let input = match s.stroke {
             Stroke::Backspace => key_input(VK_BACK, 0x0E, up, extra),
-            Stroke::ForwardDelete => key_input(VK_DELETE, 0x53, KEYEVENTF_EXTENDEDKEY | up, extra),
             Stroke::Unicode(unit) => key_input(0, unit, KEYEVENTF_UNICODE | up, extra),
             Stroke::Vk { vk, scan, extended } => {
                 let ext = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
@@ -165,34 +162,6 @@ pub fn to_unicode(vk: u16, scan: u32, mods: &ModState, layout: Layout) -> TextRe
     };
     buf.fill(0);
     result
-}
-
-/// Tiêu điểm bàn phím đang ở GIAO DIỆN trình duyệt nhân Chromium (ô địa chỉ, ô tìm trong
-/// trang…), không phải nội dung trang. Chromium vẽ nội dung trang trong cửa sổ con
-/// `Chrome_RenderWidgetHostHWND`; giao diện trình duyệt nhận phím ở cửa sổ cấp cao
-/// `Chrome_WidgetWin_1`. Ứng dụng Electron (VS Code, Slack…) cũng nhận phím ở cửa sổ con nội dung
-/// nên không bị tính. Đo được dưới vài µs, gọi được trong callback.
-pub fn focus_in_chromium_browser_ui() -> bool {
-    // SAFETY: cấu trúc cục bộ đặt đúng `cbSize`; tay cầm chỉ chuyển cho Win32.
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_null() {
-            return false;
-        }
-        let tid = GetWindowThreadProcessId(fg, null_mut());
-        let mut info: GUITHREADINFO = std::mem::zeroed();
-        info.cbSize = size_of::<GUITHREADINFO>() as u32;
-        if GetGUIThreadInfo(tid, &mut info) == 0 || info.hwndFocus.is_null() {
-            return false;
-        }
-        let mut buf = [0u16; 64];
-        let n = GetClassNameW(info.hwndFocus, buf.as_mut_ptr(), buf.len() as i32);
-        if n <= 0 {
-            return false;
-        }
-        let class = String::from_utf16_lossy(&buf[..n as usize]);
-        class == "Chrome_WidgetWin_1"
-    }
 }
 
 /// Tên tệp chạy (chữ thường) của tiến trình sở hữu `window`, ví dụ `notepad.exe`.

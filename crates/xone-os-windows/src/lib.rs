@@ -6,6 +6,7 @@
 //!
 //! Không ghi log phím gõ ở bất kỳ đâu trong crate này.
 
+pub mod gate;
 pub mod keys;
 pub mod plan;
 pub mod stats;
