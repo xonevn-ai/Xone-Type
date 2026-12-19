@@ -396,7 +396,12 @@ mod win {
         out.join(" ")
     }
 
+    const CLIP_SENTINEL: &str = "<w1: chưa chép>";
+
+    /// Đọc lại ô qua clipboard. Đặt giá trị đánh dấu trước; nếu sau khi chép vẫn là giá trị đó
+    /// thì phép chép không chạy (ví dụ thanh menu đang mở) và báo rõ, không đọc nhầm clipboard cũ.
     fn readback(mode: &str) -> String {
+        set_clipboard_text(CLIP_SENTINEL);
         match mode {
             "excel-ac" | "excel" => {
                 if mode == "excel-ac" {
@@ -416,7 +421,11 @@ mod win {
             }
         }
         sleep(Duration::from_millis(400));
-        clipboard_text().unwrap_or_default()
+        match clipboard_text() {
+            Some(t) if t == CLIP_SENTINEL => "<KHÔNG CHÉP ĐƯỢC TỪ Ô>".to_string(),
+            Some(t) => t,
+            None => String::new(),
+        }
     }
 
     fn clear_field(mode: &str) {
@@ -690,13 +699,27 @@ mod win {
             (VK_LWIN, "Win"),
         ];
 
-        // 1. Giữ phím bổ trợ đúng lúc còn lô chờ.
-        for (vk, name) in mods {
+        // 1. Giữ phím bổ trợ đúng lúc còn lô chờ. `--mods alt,shift` chọn ca và thứ tự.
+        let chosen: Vec<(u16, &str)> = match arg(args, "--mods") {
+            Some(list) => list
+                .split(',')
+                .filter_map(|n| {
+                    mods.iter()
+                        .find(|(_, m)| m.eq_ignore_ascii_case(n.trim()))
+                        .copied()
+                })
+                .collect(),
+            None => mods.to_vec(),
+        };
+        for (vk, name) in chosen {
             focus_window(&focus);
             clear_field("select");
             burst("ddaau");
-            // 'f' sinh lô chèn; phím bổ trợ đi NGAY sau, khi lô còn chờ.
+            // 'f' sinh lô chèn; phím bổ trợ đi NGAY sau, khi lô còn chờ (trừ khi có --mod-delay).
             burst("f");
+            if let Some(ms) = arg(args, "--mod-delay").and_then(|v| v.parse().ok()) {
+                sleep(Duration::from_millis(ms));
+            }
             send_vk(vk, false, 0);
             if vk == VK_LWIN {
                 // Ctrl xen vào để thả Win không mở menu Start.
@@ -727,6 +750,13 @@ mod win {
                 "[w1] A3 giữ {name} khi còn lô chờ: kẹt={stuck:?} hàng_đợi_còn={} ô hiện: {text}",
                 hook.outstanding()
             );
+        }
+
+        if args.iter().any(|x| x == "--mods-only") {
+            if let Some(t) = saved_clip {
+                set_clipboard_text(&t);
+            }
+            return;
         }
 
         // 2. Ctrl+C / Ctrl+V ngay sau từ có dấu.

@@ -37,8 +37,8 @@ use xone_session::{is_boundary_char, Session, SessionAction, SessionEvent};
 use zeroize::Zeroizing;
 
 use crate::gate::{Gate, GateState};
-use crate::keys::{classify_vk, KeyClass, ModState, VK_E, VK_PACKET, VK_PROBE};
-use crate::plan::{plan_replace_with, Step, Strategy, Stroke};
+use crate::keys::{classify_vk, KeyClass, MenuTap, ModState, VK_E, VK_PACKET, VK_PROBE};
+use crate::plan::{dangling_ups, plan_replace_with, Step, Strategy, Stroke};
 use crate::stats::{CallbackStats, LatencyRing};
 use crate::sys::{
     foreground_layout, foreground_window, process_name_of, send_steps, send_vk, to_unicode,
@@ -105,6 +105,7 @@ struct Local {
     dead_pending: bool,
     /// Lần cuối thấy ngôn ngữ nhập có bộ gõ riêng (Vietnamese Telex của Windows, CJK).
     external_ime: bool,
+    menu_tap: MenuTap,
 }
 
 struct Job {
@@ -259,6 +260,11 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
 
     let mut local = lock_recover(&shared.local);
     prof.mark(0);
+    let mods_before = local.mods;
+    if local.menu_tap.on_key(vk, up, &mods_before) {
+        // Alt/Win nhấn đơn: Windows mở menu, tiêu điểm rời ô nhập.
+        lock_session(&shared.session).handle(SessionEvent::Navigation);
+    }
     let before = local.mods.session_mods();
     if local.mods.update(vk, kb.scanCode, up) {
         let after = local.mods.session_mods();
@@ -485,6 +491,11 @@ fn injector_thread(weak: std::sync::Weak<Shared>, rx: mpsc::Receiver<Job>) {
         let t0 = Instant::now();
         let sent = send_steps(to_send, XONE_INJECT_TAG) as usize;
         let ns = t0.elapsed().as_nanos() as u64;
+        if sent < job.steps.len() {
+            // Lô gửi thiếu: nhả mọi phím đã nhấn trong phần đã gửi để không phím nào bị kẹt.
+            let ups = dangling_ups(&job.steps[..sent.min(job.steps.len())]);
+            send_steps(&ups, XONE_INJECT_TAG);
+        }
         lock_recover(&shared.gate).on_sent(job.epoch, job.steps.len(), sent, now_ms());
         lock_recover(&shared.inject_latencies).push(ns);
     }
@@ -562,6 +573,7 @@ fn reinstall(shared: &Shared) {
         mods: ModState::default(),
         dead_pending: false,
         external_ime: false,
+        menu_tap: MenuTap::default(),
     };
     (shared.on_notice)(HookNotice::Reinstalled { ok });
 }
@@ -647,6 +659,7 @@ impl WindowsHook {
                 mods: ModState::default(),
                 dead_pending: false,
                 external_ime: false,
+                menu_tap: MenuTap::default(),
             }),
             gate: Mutex::new(Gate::default()),
             latencies: Mutex::new(LatencyRing::default()),

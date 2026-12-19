@@ -28,6 +28,7 @@ pub const VK_E: u16 = 0x45;
 pub const VK_LWIN: u16 = 0x5B;
 pub const VK_RWIN: u16 = 0x5C;
 pub const VK_F1: u16 = 0x70;
+pub const VK_F10: u16 = 0x79;
 pub const VK_F24: u16 = 0x87;
 pub const VK_LSHIFT: u16 = 0xA0;
 pub const VK_RSHIFT: u16 = 0xA1;
@@ -165,6 +166,59 @@ pub fn is_external_ime_lang(langid: u16) -> bool {
     )
 }
 
+/// Nhận biết nhấn-thả Alt hoặc Win MỘT MÌNH: Windows mở thanh menu / menu Start, tiêu điểm rời
+/// ô nhập. Bộ đệm phải xoá, nếu không Esc đóng menu sau đó sẽ kích hoạt "khôi phục chữ gốc" vào
+/// lúc menu còn ăn phím (đo được: `đầu` → Alt → Esc ra `đddaauf`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MenuTap {
+    armed: Option<u16>,
+}
+
+impl MenuTap {
+    /// Gọi với MỌI sự kiện phím thật. Trả về `true` khi vừa thả Alt/Win sau một lần nhấn đơn.
+    pub fn on_key(&mut self, vk: u16, up: bool, mods_before: &ModState) -> bool {
+        let is_menu_key = matches!(vk, VK_LMENU | VK_RMENU | VK_MENU | VK_LWIN | VK_RWIN);
+        let is_modifier = is_menu_key
+            || matches!(
+                vk,
+                VK_SHIFT
+                    | VK_LSHIFT
+                    | VK_RSHIFT
+                    | VK_CONTROL
+                    | VK_LCONTROL
+                    | VK_RCONTROL
+                    | VK_CAPITAL
+            );
+        if !up {
+            if is_menu_key {
+                // AltGr (RAlt kèm LCtrl giả) không mở menu; Alt khi đang giữ phím bổ trợ khác
+                // (Ctrl+Alt, Shift+Alt…) cũng không.
+                let altgr = vk == VK_RMENU && mods_before.lctrl_fake;
+                let others = mods_before.shift()
+                    || mods_before.real_ctrl()
+                    || mods_before.win()
+                    || mods_before.real_alt();
+                if self.armed.is_none() && !altgr && !others {
+                    self.armed = Some(vk);
+                } else if self.armed != Some(vk) {
+                    self.armed = None;
+                }
+            } else if !is_modifier || vk == VK_CAPITAL {
+                self.armed = None;
+            } else {
+                // Shift/Ctrl xen vào: tổ hợp, không phải nhấn đơn.
+                self.armed = None;
+            }
+            return false;
+        }
+        if is_menu_key && self.armed == Some(vk) {
+            self.armed = None;
+            return true;
+        }
+        false
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyClass {
     Backspace,
@@ -186,6 +240,8 @@ pub fn classify_vk(vk: u16) -> KeyClass {
         VK_TAB => KeyClass::Tab,
         VK_PRIOR | VK_NEXT | VK_END | VK_HOME | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN
         | VK_INSERT | VK_DELETE => KeyClass::Navigation,
+        // F10 bật thanh menu như Alt: rời ô nhập, phải xoá bộ đệm.
+        VK_F10 => KeyClass::Navigation,
         VK_F1..=VK_F24 => KeyClass::Ignore,
         // Phím phát âm thanh, trình duyệt, khởi chạy ứng dụng
         0xA6..=0xB7 => KeyClass::Ignore,
@@ -248,6 +304,45 @@ mod tests {
         assert_eq!(m.key_state_for_text()[VK_CAPITAL as usize], 0x01);
         m.update(VK_CAPITAL, 0x3A, false);
         assert!(!m.caps);
+    }
+
+    fn tap(t: &mut MenuTap, m: &mut ModState, vk: u16, scan: u32, up: bool) -> bool {
+        let before = *m;
+        m.update(vk, scan, up);
+        t.on_key(vk, up, &before)
+    }
+
+    #[test]
+    fn single_alt_or_win_tap_opens_menu() {
+        let (mut t, mut m) = (MenuTap::default(), ModState::default());
+        assert!(!tap(&mut t, &mut m, VK_LMENU, 0x38, false));
+        assert!(tap(&mut t, &mut m, VK_LMENU, 0x38, true));
+        assert!(!tap(&mut t, &mut m, VK_LWIN, 0x5B, false));
+        assert!(tap(&mut t, &mut m, VK_LWIN, 0x5B, true));
+    }
+
+    #[test]
+    fn alt_combo_or_altgr_is_not_a_menu_tap() {
+        let (mut t, mut m) = (MenuTap::default(), ModState::default());
+        tap(&mut t, &mut m, VK_LMENU, 0x38, false);
+        tap(&mut t, &mut m, 0x09, 0x0F, false); // Tab
+        tap(&mut t, &mut m, 0x09, 0x0F, true);
+        assert!(!tap(&mut t, &mut m, VK_LMENU, 0x38, true), "Alt+Tab");
+
+        tap(&mut t, &mut m, VK_LCONTROL, 0x1D, false);
+        tap(&mut t, &mut m, VK_LMENU, 0x38, false);
+        assert!(!tap(&mut t, &mut m, VK_LMENU, 0x38, true), "Ctrl+Alt");
+        tap(&mut t, &mut m, VK_LCONTROL, 0x1D, true);
+
+        tap(&mut t, &mut m, VK_LCONTROL, ALTGR_FAKE_LCTRL_SCAN, false);
+        tap(&mut t, &mut m, VK_RMENU, 0x38, false);
+        tap(&mut t, &mut m, VK_LCONTROL, ALTGR_FAKE_LCTRL_SCAN, true);
+        assert!(!tap(&mut t, &mut m, VK_RMENU, 0x38, true), "AltGr");
+    }
+
+    #[test]
+    fn f10_is_navigation() {
+        assert_eq!(classify_vk(VK_F10), KeyClass::Navigation);
     }
 
     #[test]

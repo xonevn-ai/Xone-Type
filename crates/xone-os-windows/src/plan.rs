@@ -108,6 +108,25 @@ pub fn plan_replace_with(
     steps
 }
 
+/// Khi `SendInput` chỉ nhận một phần lô: các nét NHẤN đã gửi mà nét NHẢ tương ứng chưa gửi.
+/// Gửi bù các nét nhả này để không phím nào bị coi là đang giữ.
+pub fn dangling_ups(sent: &[Step]) -> Vec<Step> {
+    let mut held: Vec<Stroke> = Vec::new();
+    for s in sent {
+        if s.up {
+            if let Some(i) = held.iter().rposition(|h| *h == s.stroke) {
+                held.remove(i);
+            }
+        } else {
+            held.push(s.stroke);
+        }
+    }
+    held.into_iter()
+        .rev()
+        .map(|stroke| Step { stroke, up: true })
+        .collect()
+}
+
 /// Áp một lệnh thay thế lên văn bản mô phỏng (dùng để tính kết quả kỳ vọng khi thử tự động).
 /// `delete` tính theo ký tự Unicode, khớp cách lõi đếm.
 pub fn apply_to_text(text: &mut String, delete: u8, insert: &str) {
@@ -209,6 +228,21 @@ mod tests {
         assert_eq!(out, "TRUOC hặc SAU");
         let placeholder = char::from_u32(PLACEHOLDER as u32).unwrap();
         assert!(!out.contains(placeholder));
+    }
+
+    #[test]
+    fn dangling_ups_release_every_key_left_down() {
+        let full = plan_replace(2, "đ", None);
+        // Gửi được 3 nét: BS↓ BS↑ BS↓ → còn BS đang giữ.
+        assert_eq!(
+            dangling_ups(&full[..3]),
+            vec![Step {
+                stroke: Stroke::Backspace,
+                up: true
+            }]
+        );
+        assert!(dangling_ups(&full[..4]).is_empty());
+        assert!(dangling_ups(&full).is_empty());
     }
 
     #[test]
