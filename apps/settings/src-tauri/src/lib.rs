@@ -211,7 +211,6 @@ pub struct RecentSymbolDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct PickerStateDto {
     pub os: String,
     pub groups: Vec<SymbolGroupDto>,
@@ -1505,5 +1504,24 @@ mod tests {
         assert!(pho_ascii.iter().any(|s| s.glyph == "🍜"));
         let wave = search_symbols("vẫy".into(), Some("people".into()), 2, 20).unwrap();
         assert!(wave.iter().any(|s| s.id == "u_1f44b" && s.glyph == "👋🏼"));
+    }
+
+    #[test]
+    fn picker_state_dto_serializes_snake_case_keys_matching_ts_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let sock_path = dir.path().join("missing.sock");
+        let dto = build_picker_state_with_paths(&cfg_path, &sock_path, true).unwrap();
+        let json = serde_json::to_value(&dto).unwrap();
+        assert!(json.get("skin_tone").is_some(), "missing skin_tone: {json}");
+        assert!(
+            json.get("picker_shortcut").is_some(),
+            "missing picker_shortcut: {json}"
+        );
+        assert!(
+            json.get("has_target").is_some(),
+            "missing has_target: {json}"
+        );
+        assert!(json.get("skinTone").is_none());
     }
 }
