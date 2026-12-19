@@ -1,6 +1,6 @@
 //! Bộ máy xử lý phím theo từng từ (`Engine`, `Key`, `Edit`) với hợp đồng tối giản cho tầng OS.
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::chars::{parse_char, Letter, Mark, Tone};
 use crate::compose::{compose, Outcome};
@@ -63,6 +63,10 @@ impl Engine {
         self.lexicon.set_override(raw, winner);
     }
 
+    pub fn clear_word_override(&mut self, raw: &str) {
+        self.lexicon.clear_override(raw);
+    }
+
     pub fn macros_mut(&mut self) -> &mut MacroTable {
         &mut self.macros
     }
@@ -110,7 +114,10 @@ impl Engine {
         delete_chars
     }
 
+    /// Xử lý một phím. Tầng OS phải gọi `reset()` khi mất focus hoặc đổi ô nhập.
     pub fn press(&mut self, key: Key) -> Edit<'_> {
+        self.edit_buf.zeroize();
+
         if !self.cfg.enabled {
             self.reset();
             return self.empty_edit();
@@ -123,12 +130,12 @@ impl Engine {
                     return self.empty_edit();
                 }
 
-                let raw: String = self.strokes.iter().collect();
+                let raw = Zeroizing::new(self.strokes.iter().collect::<String>());
                 let macro_hit = if self.cfg.enable_macros {
                     self.macros
                         .resolve(&self.displayed)
                         .or_else(|| self.macros.resolve(&raw))
-                        .map(str::to_string)
+                        .map(|s| Zeroizing::new(s.to_string()))
                 } else {
                     None
                 };
@@ -136,23 +143,23 @@ impl Engine {
                 let final_text = if let Some(expanded) = macro_hit {
                     expanded
                 } else if !self.cfg.auto_restore_english {
-                    self.displayed.clone()
+                    Zeroizing::new(self.displayed.clone())
                 } else if self.locked_reverted {
                     if self.lexicon.english_wins(&raw) {
-                        raw
+                        Zeroizing::new((*raw).clone())
                     } else {
-                        self.displayed.clone()
+                        Zeroizing::new(self.displayed.clone())
                     }
                 } else {
                     match self.last_outcome {
                         Outcome::Valid | Outcome::Reverted => {
                             if self.lexicon.english_wins(&raw) {
-                                raw
+                                Zeroizing::new((*raw).clone())
                             } else {
-                                self.displayed.clone()
+                                Zeroizing::new(self.displayed.clone())
                             }
                         }
-                        Outcome::Plausible | Outcome::Literal => raw,
+                        Outcome::Plausible | Outcome::Literal => Zeroizing::new((*raw).clone()),
                     }
                 };
 
@@ -192,7 +199,6 @@ impl Engine {
                 self.last_outcome = res.outcome;
                 self.last_tone = res.tone;
 
-                // Nếu chỉ nối thêm đúng ký tự `ch` vào cuối `displayed` -> không cần nuốt phím
                 if res.text.len() == self.displayed.len() + ch.len_utf8()
                     && res.text.starts_with(&self.displayed)
                     && res.text.ends_with(ch)
@@ -222,35 +228,31 @@ impl Engine {
                     return self.empty_edit();
                 }
 
-                if self.locked_reverted || self.last_outcome == Outcome::Reverted {
-                    self.locked_reverted = true;
-                    self.last_outcome = Outcome::Reverted;
-                    self.strokes.zeroize();
-                    self.strokes.extend(self.displayed.chars());
-                    return self.empty_edit();
-                }
-
-                if self.last_outcome == Outcome::Literal {
-                    self.strokes.pop();
-                    return self.empty_edit();
-                }
-
-                // Valid hoặc Plausible: mã hoá ngược từ `displayed` + giữ phím thanh nếu còn nguyên âm
+                // Một luật chung duy nhất: mã hoá ngược -> compose -> so các chữ kèm dấu phụ (bỏ qua thanh)
                 let kept_tone = self.last_tone;
                 reverse_encode_into(&self.displayed, kept_tone, self.cfg, &mut self.strokes);
-                self.last_tone = if self.strokes_have_vowel() {
-                    kept_tone
+                let res = compose(&self.strokes, &self.cfg);
+
+                if letters_match_ignoring_tone(&res.letters, &self.displayed) {
+                    self.last_outcome = res.outcome;
+                    self.last_tone = res.tone;
+                    self.locked_reverted = false;
                 } else {
-                    Tone::None
-                };
+                    self.strokes.zeroize();
+                    self.strokes.extend(self.displayed.chars());
+                    self.locked_reverted = true;
+                    self.last_outcome = Outcome::Reverted;
+                    self.last_tone = extract_tone(&self.displayed);
+                }
+
                 self.empty_edit()
             }
             Key::Restore => {
                 if self.over_limit || self.strokes.is_empty() || self.locked_reverted {
                     return self.empty_edit();
                 }
-                let raw: String = self.strokes.iter().collect();
-                if raw == self.displayed {
+                let raw = Zeroizing::new(self.strokes.iter().collect::<String>());
+                if *raw == self.displayed {
                     return self.empty_edit();
                 }
                 let delete = self.diff_into_edit_buf(&raw);
@@ -268,12 +270,6 @@ impl Engine {
             }
         }
     }
-
-    fn strokes_have_vowel(&self) -> bool {
-        self.strokes
-            .iter()
-            .any(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
-    }
 }
 
 fn common_prefix_bytes(a: &str, b: &str) -> usize {
@@ -285,6 +281,34 @@ fn common_prefix_bytes(a: &str, b: &str) -> usize {
         bytes += ca.len_utf8();
     }
     bytes
+}
+
+fn letters_match_ignoring_tone(letters: &[Letter], displayed: &str) -> bool {
+    let mut count = 0usize;
+    for (i, ch) in displayed.chars().enumerate() {
+        let Some((dl, _)) = parse_char(ch) else {
+            return false;
+        };
+        let Some(&rl) = letters.get(i) else {
+            return false;
+        };
+        if rl.base != dl.base || rl.mark != dl.mark || rl.upper != dl.upper {
+            return false;
+        }
+        count += 1;
+    }
+    count == letters.len()
+}
+
+fn extract_tone(displayed: &str) -> Tone {
+    for ch in displayed.chars() {
+        if let Some((_, t)) = parse_char(ch) {
+            if t != Tone::None {
+                return t;
+            }
+        }
+    }
+    Tone::None
 }
 
 fn tone_to_key(tone: Tone, method: InputMethod) -> Option<char> {
@@ -308,7 +332,8 @@ fn tone_to_key(tone: Tone, method: InputMethod) -> Option<char> {
     }
 }
 
-/// Mã hoá ngược chuỗi đang hiển thị thành `strokes` (cộng phím thanh nếu còn nguyên âm).
+/// Mã hoá ngược chuỗi đang hiển thị thành `strokes` (cụm `ươ` -> `u w o w` / `u 7 o 7`),
+/// cộng phím thanh nếu từ còn nguyên âm.
 fn reverse_encode_into(displayed: &str, kept_tone: Tone, cfg: EngineConfig, out: &mut Vec<char>) {
     out.zeroize();
     let mut has_vowel = false;
@@ -330,32 +355,12 @@ fn reverse_encode_into(displayed: &str, kept_tone: Tone, cfg: EngineConfig, out:
         }
     }
 
-    let mut i = 0usize;
-    while i < letters.len() {
-        let l = letters[i];
+    for l in &letters {
         let base_ch = if l.upper {
             l.base.to_ascii_uppercase()
         } else {
             l.base
         };
-
-        // Cụm `ươ` -> viết `u o w` (Telex) hoặc `u o 7` (VNI)
-        if l.base == 'u'
-            && l.mark == Mark::Horn
-            && i + 1 < letters.len()
-            && letters[i + 1].base == 'o'
-            && letters[i + 1].mark == Mark::Horn
-        {
-            let next_ch = if letters[i + 1].upper { 'O' } else { 'o' };
-            out.push(if l.upper { 'U' } else { 'u' });
-            out.push(next_ch);
-            out.push(match cfg.method {
-                InputMethod::Telex => 'w',
-                InputMethod::Vni => '7',
-            });
-            i += 2;
-            continue;
-        }
 
         match (l.base, l.mark) {
             ('d', Mark::Stroke) => {
@@ -390,8 +395,9 @@ fn reverse_encode_into(displayed: &str, kept_tone: Tone, cfg: EngineConfig, out:
                 out.push(base_ch);
             }
         }
-        i += 1;
     }
+
+    letters.zeroize();
 
     let tone_to_push = if active_tone != Tone::None {
         active_tone

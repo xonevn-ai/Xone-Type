@@ -113,8 +113,8 @@ fn set_config_mid_word_resets() {
 #[test]
 fn backspace_mid_word_keeps_screen_synced_and_reverted_oo() {
     let mut eng = Engine::new(EngineConfig::default());
-    // xooo -> xoo (Reverted), backspace -> xo, gõ o -> xoo (giữ khoá!)
-    assert_eq!(type_keys(&mut eng, "xooo\u{8}o"), "xoo");
+    // xooo -> xoo (Reverted), backspace -> xo, gõ o -> xô (theo luật Backspace thống nhất)
+    assert_eq!(type_keys(&mut eng, "xooo\u{8}o"), "xô");
     // VNI + Traditional + Backspace
     let mut vni = Engine::new(EngineConfig {
         method: InputMethod::Vni,
@@ -126,6 +126,42 @@ fn backspace_mid_word_keeps_screen_synced_and_reverted_oo() {
     assert_eq!(type_keys(&mut vni, "hoa2\u{8}n"), "hòn");
     vni.reset();
     assert_eq!(type_keys(&mut vni, "hoa2\u{8}an"), "hoàn");
+}
+
+#[test]
+fn backspace_unified_rule_cases() {
+    let cases = [
+        ("toot\u{8} ", "tô "),
+        ("tieess\u{8}s", "tiế"),
+        ("vieetjj\u{8}j", "việt"),
+        ("thuowng\u{8}\u{8}f", "thườ"),
+        ("wk\u{8}m", "wm"),
+        ("exp\u{8}t", "ext"),
+        ("tesst\u{8}t", "test"),
+        ("xooong\u{8}g", "xoong"),
+        ("sooocs\u{8}c", "soóc"),
+        ("vieetj\u{1b}\u{8}j", "vieetj"),
+    ];
+    for (input, expected) in cases {
+        let mut eng = Engine::new(EngineConfig::default());
+        assert_eq!(type_keys(&mut eng, input), expected, "{input}");
+    }
+
+    let mut vni = Engine::new(EngineConfig {
+        method: InputMethod::Vni,
+        ..Default::default()
+    });
+    assert_eq!(type_keys(&mut vni, "a11\u{8}1"), "á");
+}
+
+#[test]
+fn clear_override_restores_default() {
+    use xone_ime_core::lexicon::Winner;
+    let mut eng = Engine::new(EngineConfig::default());
+    eng.set_word_override("rust", Winner::English);
+    assert_eq!(type_keys(&mut eng, "rust "), "rust ");
+    eng.clear_word_override("rust");
+    assert_eq!(type_keys(&mut eng, "rust "), "rút ");
 }
 
 #[test]

@@ -3,7 +3,7 @@ use xone_ime_core::config::{EngineConfig, InputMethod, ToneStyle};
 
 fn t(s: &str) -> String {
     let strokes: Vec<char> = s.chars().collect();
-    compose(&strokes, &EngineConfig::default()).text
+    compose(&strokes, &EngineConfig::default()).text.clone()
 }
 
 fn t_trad(s: &str) -> String {
@@ -12,7 +12,7 @@ fn t_trad(s: &str) -> String {
         tone_style: ToneStyle::Traditional,
         ..Default::default()
     };
-    compose(&strokes, &cfg).text
+    compose(&strokes, &cfg).text.clone()
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn t_vni(s: &str) -> String {
         method: InputMethod::Vni,
         ..Default::default()
     };
-    compose(&strokes, &cfg).text
+    compose(&strokes, &cfg).text.clone()
 }
 
 fn t_quick(s: &str) -> String {
@@ -95,7 +95,7 @@ fn t_quick(s: &str) -> String {
         quick_consonant_end: true,
         ..Default::default()
     };
-    compose(&strokes, &cfg).text
+    compose(&strokes, &cfg).text.clone()
 }
 
 #[test]

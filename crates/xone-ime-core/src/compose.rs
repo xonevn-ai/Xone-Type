@@ -1,5 +1,7 @@
 //! Dựng lại âm tiết tiếng Việt từ chuỗi phím thô (`compose`).
 
+use zeroize::Zeroize;
+
 use crate::chars::{Letter, Mark, Tone};
 use crate::config::{EngineConfig, InputMethod};
 use crate::syllable::{classify, render, Verdict};
@@ -18,6 +20,13 @@ pub struct Composed {
     pub outcome: Outcome,
     pub letters: Vec<Letter>,
     pub tone: Tone,
+}
+
+impl Drop for Composed {
+    fn drop(&mut self) {
+        self.text.zeroize();
+        self.letters.zeroize();
+    }
 }
 
 fn telex_tone(lower: char) -> Option<Tone> {

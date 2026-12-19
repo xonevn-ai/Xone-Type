@@ -1,5 +1,7 @@
 //! Biểu diễn chữ cái, dấu phụ, thanh điệu và chuẩn hoá ký tự NFC.
 
+use zeroize::Zeroize;
+
 /// Dấu phụ trên chữ cái tiếng Việt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mark {
@@ -28,6 +30,14 @@ pub struct Letter {
     pub base: char,
     pub mark: Mark,
     pub upper: bool,
+}
+
+impl Zeroize for Letter {
+    fn zeroize(&mut self) {
+        self.base = '\0';
+        self.mark = Mark::None;
+        self.upper = false;
+    }
 }
 
 impl Letter {
