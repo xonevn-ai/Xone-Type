@@ -11,10 +11,16 @@ mod icon;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop {
+    #[cfg(unix)]
     use std::io::BufReader;
+    #[cfg(unix)]
     use std::path::PathBuf;
+    #[cfg(target_os = "macos")]
     use std::process::Command;
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::mpsc;
+    #[cfg(unix)]
+    use std::sync::{Arc, Mutex};
+    #[cfg(unix)]
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -25,7 +31,9 @@ mod desktop {
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
     use xone_config::{AppConfig, SnippetConfig};
     use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
-    use xone_ipc::{AgentStatus, IpcMessage, IpcRequest, IPC_VERSION};
+    use xone_ipc::AgentStatus;
+    #[cfg(unix)]
+    use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
 
     #[cfg(target_os = "macos")]
     use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
@@ -80,6 +88,8 @@ mod desktop {
         Err("Chưa hỗ trợ autostart trên hệ điều hành này".into())
     }
 
+    // Windows chưa có kênh điều khiển (named pipe làm ở mốc Windows) nên chưa tạo hai biến thể Ipc*.
+    #[cfg_attr(not(unix), expect(dead_code))]
     #[derive(Debug)]
     pub enum AgentWakeup {
         Menu(MenuId),
