@@ -4,11 +4,17 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Lõi xử lý bộ gõ tiếng Việt đa nền tảng độ trễ siêu thấp (Telex, VNI, VIQR) — phát triển bởi XONE Media"
+description = "Lõi xử lý bộ gõ tiếng Việt đa nền tảng độ trễ siêu thấp (Telex, VNI) — phát triển bởi XONE Media"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"], optional = true }
+unicode-normalization = "0.1"
+xone-symbols = { path = "../xone-symbols" }
+zeroize = "1.8"
 
 [features]
 default = []
 serde = ["dep:serde"]
+
+[dev-dependencies]
+proptest = "1"

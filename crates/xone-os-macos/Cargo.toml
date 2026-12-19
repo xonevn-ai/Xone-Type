@@ -1,0 +1,12 @@
+[package]
+name = "xone-os-macos"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tầng nhận và chèn phím macOS bằng CGEventTap cho XONE Type"
+
+[dependencies]
+xone-ime-core = { path = "../xone-ime-core" }
+xone-session = { path = "../xone-session" }
+zeroize = "1.8"

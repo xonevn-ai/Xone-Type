@@ -7,7 +7,7 @@ target/
 
 # Tauri & Native
 src-tauri/target/
-src-tauri/gen/
+**/src-tauri/gen/
 *.app
 *.dmg
 *.exe
@@ -22,3 +22,5 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+playwright-report/
+test-results/

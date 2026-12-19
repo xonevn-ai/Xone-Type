@@ -1,0 +1,9 @@
+[package]
+name = "xone-symbols"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Danh mục emoji Unicode, ký hiệu và mã tắt tiếng Việt dùng chung cho mọi nền tảng"
+
+[dependencies]

@@ -9,25 +9,25 @@
 ```text
 +-----------------------------------------------------------------------+
 |                PER-OS NATIVE UI & CONTROL CENTER                      |
-|   1 lõi Rust dùng chung — 3 bộ giao diện bản địa gọn, chuẩn từng OS:  |
-|   - macOS:   Apple HIG (Vibrancy, Menu Bar Popover, Native Controls)  |
+|   1 lõi Rust dùng chung — 3 bộ biến giao diện theo từng OS:           |
+|   - macOS:   Apple HIG (Vibrancy, Popover, Native Controls)           |
 |   - Windows: Fluent Design 2 (Mica/Acrylic, System Tray Flyout)       |
-|   - Ubuntu:  GTK4 / Libadwaita (HeaderBar, GNOME Top Bar Indicator)   |
+|   - Ubuntu:  GTK4 / Libadwaita (NavigationSplitView, IBus Status)     |
 +-----------------------------------+-----------------------------------+
-                                    | IPC (Tauri Commands & Events)
+                                    | IPC (Unix Socket / Named Pipe + TOML)
 +-----------------------------------v-----------------------------------+
 |                   OS HOOK & PLATFORM ADAPTERS                         |
-|   - Windows: Win32 Low-Level Hook (WH_KEYBOARD_LL) / TSF              |
-|   - macOS:   CGEventTap + Accessibility API / InputMethodKit          |
-|   - Linux:   IBus / Fcitx5 Engine Bridge + Wayland/X11 Support        |
+|   - macOS:   CGEventTap (một đường chính)                             |
+|   - Windows: WH_KEYBOARD_LL + Atomic SendInput UTF-16                 |
+|   - Linux:   Engine IBus (GNOME Wayland/X11) + Addon Fcitx5           |
 +-----------------------------------+-----------------------------------+
-                                    | Zero-Copy In-Memory Call
+                                    | In-Process Call (không qua IPC)
 +-----------------------------------v-----------------------------------+
 |                   CORE IME ENGINE (xone-ime-core)                     |
-|   Pure Rust (No-OS Dependency, Memory-Safe, < 0.1ms latency)          |
-|   - State Machine xử lý âm tiết (Telex / VNI / VIQR)                  |
+|   Pure Rust (No-OS Dependency, Memory-Safe, Unicode NFC)              |
+|   - Bảng luật âm tiết (Telex / VNI) + dựng lại từ phím thô            |
 |   - Bảng đặt dấu chuẩn Mới (oà/uý) & Cũ (òa/úy)                       |
-|   - Hoàn nguyên phím lặp & Phục hồi từ tiếng Anh thông minh           |
+|   - Hoàn nguyên phím lặp & danh sách từ mơ hồ lúc ngắt từ             |
 +-----------------------------------------------------------------------+
 ```
 

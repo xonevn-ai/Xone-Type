@@ -1,0 +1,11 @@
+[package]
+name = "xone-session"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Quản lý phiên gõ đa nền tảng (phím tắt, xoá bộ đệm, chính sách ứng dụng) cho XONE Type"
+
+[dependencies]
+xone-ime-core = { path = "../xone-ime-core" }
+zeroize = "1.8"

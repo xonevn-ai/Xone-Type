@@ -2,6 +2,12 @@
 resolver = "2"
 members = [
     "crates/xone-ime-core",
+    "crates/xone-symbols",
+    "crates/xone-config",
+    "crates/xone-ipc",
+    "crates/xone-session",
+    "crates/xone-os-macos",
+    "apps/agent",
 ]
 
 [workspace.package]

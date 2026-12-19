@@ -1,0 +1,28 @@
+[package]
+name = "xone-settings"
+version = "0.1.0"
+edition = "2021"
+authors = ["XONE Media <hello@xone.vn>"]
+license = "MIT"
+description = "Cửa sổ Cài đặt XONE Type (Tauri v2)"
+
+[workspace]
+
+[features]
+# Nhúng giao diện vào app. Thiếu cờ này, Tauri nạp giao diện từ devUrl (localhost:5173).
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = [] }
+xone-config = { path = "../../../crates/xone-config" }
+xone-ipc = { path = "../../../crates/xone-ipc" }
+xone-os-macos = { path = "../../../crates/xone-os-macos" }
+xone-symbols = { path = "../../../crates/xone-symbols" }
+
+[dev-dependencies]
+tempfile = "3"

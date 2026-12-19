@@ -1,0 +1,15 @@
+[package]
+name = "xone-config"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Đọc và ghi cấu hình TOML nguyên tử cho XONE Type"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+xone-ime-core = { path = "../xone-ime-core" }
+
+[dev-dependencies]
+tempfile = "3"

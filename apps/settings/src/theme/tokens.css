@@ -1,0 +1,189 @@
+@import "tailwindcss";
+@import "./macos.css";
+@import "./windows.css";
+@import "./ubuntu.css";
+
+:root {
+  /* Tối đa 5 cỡ chữ chuẩn */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 18px;
+  --fs-xl: 20px;
+
+  /* Nhịp khoảng cách */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+
+  /* Chuyển động dưới 200ms */
+  --motion-fast: 150ms;
+
+  /* Kích thước vùng bấm tối thiểu */
+  --hit-min: 28px;
+  --sidebar-width: 210px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  color: var(--fg-primary);
+  background-color: var(--bg-canvas);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.focus-ring:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Điều khiển hiển thị nút cửa sổ theo data-os */
+.os-controls-macos,
+.os-controls-windows,
+.os-controls-ubuntu {
+  display: none;
+}
+
+[data-os="macos"] .os-controls-macos {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-os="windows"] .os-controls-windows {
+  display: flex;
+  align-items: center;
+}
+
+[data-os="ubuntu"] .os-controls-ubuntu {
+  display: flex;
+  align-items: center;
+}
+
+/* Thanh bên & mục chọn theo OS */
+.sidebar-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--sidebar-item-radius);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--fg-primary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.sidebar-item:hover {
+  background-color: var(--bg-hover);
+}
+
+[data-os="macos"] .sidebar-item[aria-selected="true"] {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+[data-os="windows"] .sidebar-item[aria-selected="true"],
+[data-os="ubuntu"] .sidebar-item[aria-selected="true"] {
+  background-color: var(--bg-hover);
+  font-weight: 600;
+}
+
+.sidebar-win-pill {
+  display: none;
+}
+
+[data-os="windows"] .sidebar-item[aria-selected="true"] .sidebar-win-pill {
+  display: block;
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 99px;
+  background-color: var(--accent);
+}
+
+[data-os="ubuntu"] .sidebar-item[aria-selected="true"] {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.sidebar-icon-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  color: var(--fg-secondary);
+}
+
+[data-os="macos"] .sidebar-icon-box {
+  color: var(--accent-fg);
+  background-color: var(--icon-tint, var(--accent));
+}
+
+[data-os="macos"] .sidebar-item[aria-selected="true"] .sidebar-icon-box {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+[data-os="ubuntu"] .sidebar-item[aria-selected="true"] .sidebar-icon-box {
+  color: var(--accent-fg);
+}
+
+/* Nhóm thiết lập & hàng theo OS */
+.settings-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--row-gap);
+  border-radius: var(--group-radius);
+}
+
+[data-os="macos"] .settings-group-list,
+[data-os="ubuntu"] .settings-group-list {
+  background-color: var(--bg-surface);
+  border: var(--group-border-width) solid var(--border-subtle);
+  overflow: hidden;
+}
+
+[data-os="macos"] .settings-row + .settings-row,
+[data-os="ubuntu"] .settings-row + .settings-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+[data-os="windows"] .settings-row {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--group-radius);
+}
+
