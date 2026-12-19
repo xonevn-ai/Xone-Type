@@ -6,11 +6,12 @@ use zeroize::Zeroizing;
 use crate::ffi::{
     cf_release, cg_event_create_keyboard_event, cg_event_get_integer_value_field,
     cg_event_keyboard_set_unicode_string, cg_event_set_flags, cg_event_set_integer_value_field,
-    cg_event_source_create, cg_event_tap_post_event, CgEventRef, CgEventSourceRef, CgEventTapProxy,
-    K_CG_EVENT_SOURCE_STATE_PRIVATE, K_CG_EVENT_SOURCE_USER_DATA,
+    cg_event_tap_post_event, CgEventRef, CgEventSourceRef, CgEventTapProxy,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_KEYBOARD_EVENT_AUTOREPEAT,
 };
 
 pub const XONE_EVENT_TAG: i64 = 0x584F_4E45_5459_5045;
+pub const DEFAULT_UNICODE_KEYCODE: u16 = 0xFF;
 const VK_DELETE: u16 = 0x33;
 const MAX_UTF16_CHUNK: usize = 20;
 
@@ -45,8 +46,13 @@ pub fn split_utf16_chunks(utf16: &[u16]) -> Vec<&[u16]> {
 ///
 /// # Safety
 /// `proxy` phải là `CGEventTapProxy` hợp lệ từ callback `CGEventTap`.
-pub unsafe fn post_replace(proxy: CgEventTapProxy, delete: u8, insert: &str) {
-    let source = cg_event_source_create(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+pub unsafe fn post_replace(
+    proxy: CgEventTapProxy,
+    source: CgEventSourceRef,
+    unicode_vk: u16,
+    delete: u8,
+    insert: &str,
+) {
     for _ in 0..delete {
         post_key_tap(proxy, source, VK_DELETE);
     }
@@ -54,27 +60,26 @@ pub unsafe fn post_replace(proxy: CgEventTapProxy, delete: u8, insert: &str) {
     if !insert.is_empty() {
         let utf16: Zeroizing<Vec<u16>> = Zeroizing::new(insert.encode_utf16().collect());
         for chunk in split_utf16_chunks(&utf16) {
-            let down = cg_event_create_keyboard_event(source, 0, true);
+            let down = cg_event_create_keyboard_event(source, unicode_vk, true);
             if !down.is_null() {
                 cg_event_set_flags(down, 0);
+                cg_event_set_integer_value_field(down, K_CG_KEYBOARD_EVENT_AUTOREPEAT, 0);
                 cg_event_set_integer_value_field(down, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
                 cg_event_keyboard_set_unicode_string(down, chunk.len(), chunk.as_ptr());
                 cg_event_tap_post_event(proxy, down);
                 cf_release(down);
             }
 
-            let up = cg_event_create_keyboard_event(source, 0, false);
+            let up = cg_event_create_keyboard_event(source, unicode_vk, false);
             if !up.is_null() {
                 cg_event_set_flags(up, 0);
+                cg_event_set_integer_value_field(up, K_CG_KEYBOARD_EVENT_AUTOREPEAT, 0);
                 cg_event_set_integer_value_field(up, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
+                cg_event_keyboard_set_unicode_string(up, chunk.len(), chunk.as_ptr());
                 cg_event_tap_post_event(proxy, up);
                 cf_release(up);
             }
         }
-    }
-
-    if !source.is_null() {
-        cf_release(source);
     }
 }
 
@@ -82,6 +87,7 @@ unsafe fn post_key_tap(proxy: CgEventTapProxy, source: CgEventSourceRef, keycode
     let down = cg_event_create_keyboard_event(source, keycode, true);
     if !down.is_null() {
         cg_event_set_flags(down, 0);
+        cg_event_set_integer_value_field(down, K_CG_KEYBOARD_EVENT_AUTOREPEAT, 0);
         cg_event_set_integer_value_field(down, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
         cg_event_tap_post_event(proxy, down);
         cf_release(down);
@@ -89,6 +95,7 @@ unsafe fn post_key_tap(proxy: CgEventTapProxy, source: CgEventSourceRef, keycode
     let up = cg_event_create_keyboard_event(source, keycode, false);
     if !up.is_null() {
         cg_event_set_flags(up, 0);
+        cg_event_set_integer_value_field(up, K_CG_KEYBOARD_EVENT_AUTOREPEAT, 0);
         cg_event_set_integer_value_field(up, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
         cg_event_tap_post_event(proxy, up);
         cf_release(up);

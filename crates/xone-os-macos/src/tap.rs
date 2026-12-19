@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,15 +17,16 @@ use xone_session::{Session, SessionAction, SessionEvent};
 use crate::ffi::{
     cf_mach_port_create_run_loop_source, cf_mach_port_invalidate, cf_release, cf_retain,
     cf_run_loop_add_source, cf_run_loop_get_current, cf_run_loop_run, cf_run_loop_stop,
-    cg_event_get_flags, cg_event_tap_create, cg_event_tap_enable, CfMachPortRef, CfRunLoopRef,
-    CgEventMask, CgEventRef, CgEventTapProxy, K_CF_RUN_LOOP_COMMON_MODES, K_CG_EVENT_FLAGS_CHANGED,
-    K_CG_EVENT_KEY_DOWN, K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN,
-    K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
+    cg_event_get_flags, cg_event_source_create, cg_event_tap_create, cg_event_tap_enable,
+    CfMachPortRef, CfRunLoopRef, CgEventMask, CgEventRef, CgEventTapProxy,
+    K_CF_RUN_LOOP_COMMON_MODES, K_CG_EVENT_FLAGS_CHANGED, K_CG_EVENT_KEY_DOWN,
+    K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_EVENT_RIGHT_MOUSE_DOWN,
+    K_CG_EVENT_SOURCE_STATE_PRIVATE, K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT,
     K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT, K_CG_EVENT_TAP_OPTION_DEFAULT,
     K_CG_HEAD_INSERT_EVENT_TAP, K_CG_SESSION_EVENT_TAP,
 };
 use crate::hotkey::{flags_to_modifiers, key_down_to_session_event};
-use crate::inject::{is_self_injected, post_replace};
+use crate::inject::{is_self_injected, post_replace, DEFAULT_UNICODE_KEYCODE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapNotice {
@@ -51,6 +52,8 @@ struct SharedState {
     timeout_history: Mutex<Vec<Instant>>,
     tap_port: AtomicPtr<c_void>,
     run_loop: AtomicPtr<c_void>,
+    inject_source: AtomicPtr<c_void>,
+    inject_vk: AtomicU16,
     trusted: AtomicBool,
     disabled_by_timeout: AtomicBool,
     on_notice: Box<dyn Fn(TapNotice) + Send + Sync>,
@@ -175,7 +178,15 @@ extern "C" fn tap_callback(
                 insert,
                 consume,
             } => {
-                unsafe { post_replace(proxy, delete, &insert) };
+                unsafe {
+                    post_replace(
+                        proxy,
+                        shared.inject_source.load(Ordering::Acquire),
+                        shared.inject_vk.load(Ordering::Relaxed),
+                        delete,
+                        &insert,
+                    );
+                }
                 if consume {
                     null_mut()
                 } else {
@@ -214,6 +225,8 @@ impl MacOsTap {
             timeout_history: Mutex::new(Vec::with_capacity(4)),
             tap_port: AtomicPtr::new(null_mut()),
             run_loop: AtomicPtr::new(null_mut()),
+            inject_source: AtomicPtr::new(null_mut()),
+            inject_vk: AtomicU16::new(DEFAULT_UNICODE_KEYCODE),
             trusted: AtomicBool::new(true),
             disabled_by_timeout: AtomicBool::new(false),
             on_notice,
@@ -264,16 +277,26 @@ impl MacOsTap {
 
                 unsafe {
                     let rl = cf_run_loop_get_current();
+                    let inject_src = cg_event_source_create(K_CG_EVENT_SOURCE_STATE_PRIVATE);
                     // Giữ thêm 1 tham chiếu cho `SharedState` để `drop` dùng an toàn sau khi luồng thoát.
                     cf_retain(port);
                     cf_retain(rl);
                     shared_thread.tap_port.store(port, Ordering::Release);
                     shared_thread.run_loop.store(rl, Ordering::Release);
+                    shared_thread
+                        .inject_source
+                        .store(inject_src, Ordering::Release);
                     cf_run_loop_add_source(rl, source, K_CF_RUN_LOOP_COMMON_MODES);
                     cg_event_tap_enable(port, true);
                     let _ = tx.send(Ok(()));
                     cf_run_loop_run();
 
+                    let src = shared_thread
+                        .inject_source
+                        .swap(null_mut(), Ordering::AcqRel);
+                    if !src.is_null() {
+                        cf_release(src);
+                    }
                     cf_mach_port_invalidate(port);
                     cf_release(source);
                     cf_release(port);
@@ -322,6 +345,14 @@ impl MacOsTap {
 
     pub fn set_secure_input(&self, active: bool) {
         lock_session_recover(&self.shared.session).handle(SessionEvent::SecureInputChanged(active));
+    }
+
+    pub fn set_external_ime(&self, active: bool) {
+        lock_session_recover(&self.shared.session).handle(SessionEvent::ExternalImeChanged(active));
+    }
+
+    pub fn set_inject_vk(&self, vk: u16) {
+        self.shared.inject_vk.store(vk, Ordering::Relaxed);
     }
 
     pub fn is_disabled_by_timeout(&self) -> bool {
@@ -412,6 +443,8 @@ mod tests {
             timeout_history: Mutex::new(Vec::new()),
             tap_port: AtomicPtr::new(null_mut()),
             run_loop: AtomicPtr::new(null_mut()),
+            inject_source: AtomicPtr::new(null_mut()),
+            inject_vk: AtomicU16::new(DEFAULT_UNICODE_KEYCODE),
             trusted: AtomicBool::new(true),
             disabled_by_timeout: AtomicBool::new(false),
             on_notice: Box::new(|_| {}),

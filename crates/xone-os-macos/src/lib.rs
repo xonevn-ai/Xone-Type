@@ -10,6 +10,8 @@ pub mod hotkey;
 #[cfg(target_os = "macos")]
 pub mod inject;
 #[cfg(target_os = "macos")]
+pub mod input_source;
+#[cfg(target_os = "macos")]
 pub mod permission;
 #[cfg(target_os = "macos")]
 pub mod secure;
@@ -41,6 +43,8 @@ pub mod stub {
         pub fn add_macro(&self, _trigger: &str, _expansion: &str) {}
         pub fn set_current_app(&self, _app_id: String) {}
         pub fn set_secure_input(&self, _active: bool) {}
+        pub fn set_external_ime(&self, _active: bool) {}
+        pub fn set_inject_vk(&self, _vk: u16) {}
         pub fn is_disabled_by_timeout(&self) -> bool {
             false
         }
@@ -266,6 +270,26 @@ pub mod benchmark {
         BenchmarkWord {
             raw: "hoawcj",
             expected: "hoặc",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "hoacwj",
+            expected: "hoặc",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "laf",
+            expected: "là",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "vaf",
+            expected: "và",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "hoas",
+            expected: "hoá",
             ends_with_newline: false,
         },
     ];

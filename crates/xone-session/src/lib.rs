@@ -25,6 +25,7 @@ pub enum SessionEvent {
     MouseDown,
     FocusChanged { app_id: String },
     SecureInputChanged(bool),
+    ExternalImeChanged(bool),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -74,6 +75,7 @@ pub struct Session {
     engine: Engine,
     current_app: String,
     secure_input: bool,
+    external_ime: bool,
     ctrl_shift_armed: bool,
     cleared_by_shortcut_or_mouse: bool,
 }
@@ -85,6 +87,7 @@ impl Session {
             engine: Engine::new(cfg),
             current_app: String::new(),
             secure_input: false,
+            external_ime: false,
             ctrl_shift_armed: false,
             cleared_by_shortcut_or_mouse: false,
         }
@@ -142,6 +145,14 @@ impl Session {
                 }
                 SessionAction::PassThrough
             }
+            SessionEvent::ExternalImeChanged(active) => {
+                self.external_ime = active;
+                self.ctrl_shift_armed = false;
+                if active {
+                    self.engine.reset();
+                }
+                SessionAction::PassThrough
+            }
             SessionEvent::FocusChanged { app_id } => {
                 self.ctrl_shift_armed = false;
                 let keep_new_word = self.cleared_by_shortcut_or_mouse;
@@ -167,6 +178,7 @@ impl Session {
             SessionEvent::Escape => {
                 self.ctrl_shift_armed = false;
                 if self.secure_input
+                    || self.external_ime
                     || !self.cfg.enabled
                     || is_terminal_or_editor(&self.current_app)
                 {
@@ -187,7 +199,7 @@ impl Session {
             }
             SessionEvent::Backspace => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input || !self.cfg.enabled {
+                if self.secure_input || self.external_ime || !self.cfg.enabled {
                     return SessionAction::PassThrough;
                 }
                 let ed = self.engine.press(Key::Backspace);
@@ -203,7 +215,7 @@ impl Session {
             }
             SessionEvent::Boundary(ch) => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input || !self.cfg.enabled {
+                if self.secure_input || self.external_ime || !self.cfg.enabled {
                     return SessionAction::PassThrough;
                 }
                 let ed = self.engine.press(Key::Boundary(ch));
@@ -219,7 +231,7 @@ impl Session {
             }
             SessionEvent::Char(ch) => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input || !self.cfg.enabled {
+                if self.secure_input || self.external_ime || !self.cfg.enabled {
                     return SessionAction::PassThrough;
                 }
                 let ed = self.engine.press(Key::Char(ch));
@@ -512,5 +524,29 @@ mod tests {
             }
             assert_eq!(screen, "hoặc ", "raw={raw}");
         }
+    }
+
+    #[test]
+    fn external_ime_pauses_and_clears_buffer() {
+        let mut s = Session::new(EngineConfig::default());
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
+        s.handle(SessionEvent::ExternalImeChanged(true));
+        // Đã xoá bộ đệm nên 'a' thứ hai không ghép thành 'â'
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
+        s.handle(SessionEvent::ExternalImeChanged(false));
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle(SessionEvent::Char('a')),
+            SessionAction::Replace { .. }
+        ));
     }
 }

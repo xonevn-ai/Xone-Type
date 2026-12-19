@@ -26,6 +26,9 @@ mod desktop {
     #[cfg(target_os = "macos")]
     use xone_os_macos::{
         focus::{frontmost_bundle_id, register_app_activation_observer},
+        input_source::{
+            is_keyboard_layout_active, open_keyboard_settings, register_input_source_observer,
+        },
         permission::{is_accessibility_trusted, open_accessibility_settings},
         secure::is_secure_input_enabled,
         tap::{MacOsTap, TapNotice},
@@ -52,11 +55,20 @@ mod desktop {
     }
     #[cfg(not(target_os = "macos"))]
     fn register_app_activation_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
+    #[cfg(not(target_os = "macos"))]
+    fn is_keyboard_layout_active() -> bool {
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn open_keyboard_settings() {}
+    #[cfg(not(target_os = "macos"))]
+    fn register_input_source_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
 
     #[derive(Debug, Clone)]
     pub enum AgentWakeup {
         Menu(MenuId),
         FocusChanged,
+        InputSourceChanged,
         Tap(TapNotice),
     }
 
@@ -67,6 +79,7 @@ mod desktop {
         tone_modern: MenuId,
         tone_trad: MenuId,
         permission: MenuId,
+        input_source: MenuId,
         quit: MenuId,
     }
 
@@ -83,14 +96,16 @@ mod desktop {
         item_trad: CheckMenuItem,
         item_permission: MenuItem,
         item_secure: MenuItem,
+        item_input_source: MenuItem,
         last_app: String,
         last_trusted: bool,
         last_secure: bool,
+        last_external_ime: bool,
         disabled_by_timeout: bool,
     }
 
     impl AgentApp {
-        fn sync_menu_and_icon(&mut self, trusted: bool, secure: bool) {
+        fn sync_menu_and_icon(&mut self, trusted: bool, secure: bool, external_ime: bool) {
             self.item_enabled.set_checked(self.cfg.enabled);
             self.item_telex
                 .set_checked(self.cfg.method == InputMethod::Telex);
@@ -113,8 +128,14 @@ mod desktop {
             } else {
                 "Secure Input: Tắt"
             });
+            self.item_input_source.set_text(if external_ime {
+                "macOS đang dùng bộ gõ khác. Hãy chọn bàn phím ABC"
+            } else {
+                "Nguồn nhập: Bố cục bàn phím"
+            });
+            self.item_input_source.set_enabled(external_ime);
 
-            let badge = if !trusted || secure || self.disabled_by_timeout {
+            let badge = if !trusted || secure || external_ime || self.disabled_by_timeout {
                 TrayBadge::Blocked
             } else if self.cfg.enabled {
                 TrayBadge::Vietnamese
@@ -148,6 +169,7 @@ mod desktop {
                     tap.set_current_app(app_id);
                 }
                 tap.set_secure_input(is_secure_input_enabled());
+                tap.set_external_ime(!is_keyboard_layout_active());
                 self.tap = Some(tap);
             }
         }
@@ -158,12 +180,14 @@ mod desktop {
             }
             let trusted = is_accessibility_trusted();
             let secure = is_secure_input_enabled();
-            self.sync_menu_and_icon(trusted, secure);
+            let external_ime = !is_keyboard_layout_active();
+            self.sync_menu_and_icon(trusted, secure, external_ime);
         }
 
         fn check_system_state(&mut self) {
             let trusted = is_accessibility_trusted();
             let secure = is_secure_input_enabled();
+            let external_ime = !is_keyboard_layout_active();
 
             if !trusted {
                 if let Some(tap) = self.tap.take() {
@@ -176,8 +200,10 @@ mod desktop {
             let transition = super::evaluate_system_state(
                 &mut self.last_trusted,
                 &mut self.last_secure,
+                &mut self.last_external_ime,
                 trusted,
                 secure,
+                external_ime,
             );
 
             if transition.secure_changed {
@@ -185,9 +211,14 @@ mod desktop {
                     tap.set_secure_input(secure);
                 }
             }
+            if transition.external_ime_changed {
+                if let Some(tap) = &self.tap {
+                    tap.set_external_ime(external_ime);
+                }
+            }
 
             if transition.menu_needs_sync {
-                self.sync_menu_and_icon(trusted, secure);
+                self.sync_menu_and_icon(trusted, secure, external_ime);
             }
         }
     }
@@ -235,10 +266,13 @@ mod desktop {
                             self.sync_menu_and_icon(
                                 is_accessibility_trusted(),
                                 is_secure_input_enabled(),
+                                !is_keyboard_layout_active(),
                             );
                         } else if !is_accessibility_trusted() {
                             open_accessibility_settings();
                         }
+                    } else if id == self.ids.input_source {
+                        open_keyboard_settings();
                     }
                 }
                 AgentWakeup::FocusChanged => {
@@ -251,12 +285,16 @@ mod desktop {
                         }
                     }
                 }
+                AgentWakeup::InputSourceChanged => {
+                    self.check_system_state();
+                }
                 AgentWakeup::Tap(notice) => match notice {
                     TapNotice::ToggledEnabled(enabled) => {
                         self.cfg.enabled = enabled;
                         self.sync_menu_and_icon(
                             is_accessibility_trusted(),
                             is_secure_input_enabled(),
+                            !is_keyboard_layout_active(),
                         );
                     }
                     TapNotice::DisabledByTimeout => {
@@ -265,6 +303,7 @@ mod desktop {
                         self.sync_menu_and_icon(
                             is_accessibility_trusted(),
                             is_secure_input_enabled(),
+                            !is_keyboard_layout_active(),
                         );
                     }
                 },
@@ -304,6 +343,11 @@ mod desktop {
             let _ = focus_proxy.send_event(AgentWakeup::FocusChanged);
         }));
 
+        let input_proxy = proxy.clone();
+        register_input_source_observer(Box::new(move || {
+            let _ = input_proxy.send_event(AgentWakeup::InputSourceChanged);
+        }));
+
         let cfg = EngineConfig::default();
 
         let item_enabled = CheckMenuItem::new("Bật tiếng Việt (⌃⇧)", true, cfg.enabled, None);
@@ -313,6 +357,7 @@ mod desktop {
         let item_trad = CheckMenuItem::new("Quy tắc dấu: Cũ (hòa, thúy)", true, false, None);
         let item_permission = MenuItem::new("Quyền Accessibility: Đang kiểm tra...", true, None);
         let item_secure = MenuItem::new("Secure Input: Tắt", false, None);
+        let item_input_source = MenuItem::new("Nguồn nhập: Bố cục bàn phím", false, None);
         let item_quit = MenuItem::new("Thoát XONE Type", true, None);
 
         let menu = Menu::new();
@@ -326,6 +371,7 @@ mod desktop {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_permission);
         let _ = menu.append(&item_secure);
+        let _ = menu.append(&item_input_source);
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_quit);
 
@@ -336,12 +382,14 @@ mod desktop {
             tone_modern: item_modern.id().clone(),
             tone_trad: item_trad.id().clone(),
             permission: item_permission.id().clone(),
+            input_source: item_input_source.id().clone(),
             quit: item_quit.id().clone(),
         };
 
         let trusted = is_accessibility_trusted();
         let secure = is_secure_input_enabled();
-        let initial_icon = build_tray_icon(if trusted && !secure {
+        let external_ime = !is_keyboard_layout_active();
+        let initial_icon = build_tray_icon(if trusted && !secure && !external_ime {
             TrayBadge::Vietnamese
         } else {
             TrayBadge::Blocked
@@ -373,13 +421,15 @@ mod desktop {
             item_trad,
             item_permission,
             item_secure,
+            item_input_source,
             last_app: String::new(),
             last_trusted: trusted,
             last_secure: secure,
+            last_external_ime: external_ime,
             disabled_by_timeout: false,
         };
 
-        app.sync_menu_and_icon(trusted, secure);
+        app.sync_menu_and_icon(trusted, secure, external_ime);
         app.try_start_tap();
 
         let _ = event_loop.run_app(&mut app);
@@ -389,22 +439,28 @@ mod desktop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SystemStateTransition {
     secure_changed: bool,
+    external_ime_changed: bool,
     menu_needs_sync: bool,
 }
 
 fn evaluate_system_state(
     last_trusted: &mut bool,
     last_secure: &mut bool,
+    last_external_ime: &mut bool,
     trusted: bool,
     secure: bool,
+    external_ime: bool,
 ) -> SystemStateTransition {
     let trusted_changed = trusted != *last_trusted;
     let secure_changed = secure != *last_secure;
+    let external_ime_changed = external_ime != *last_external_ime;
     *last_trusted = trusted;
     *last_secure = secure;
+    *last_external_ime = external_ime;
     SystemStateTransition {
         secure_changed,
-        menu_needs_sync: trusted_changed || secure_changed || !trusted,
+        external_ime_changed,
+        menu_needs_sync: trusted_changed || secure_changed || external_ime_changed || !trusted,
     }
 }
 
@@ -418,49 +474,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secure_input_change_syncs_menu_and_tap() {
+    fn secure_input_and_external_ime_sync_menu_and_tap() {
         let mut last_trusted = true;
         let mut last_secure = false;
+        let mut last_external_ime = false;
 
-        let t1 = evaluate_system_state(&mut last_trusted, &mut last_secure, true, true);
+        let t1 = evaluate_system_state(
+            &mut last_trusted,
+            &mut last_secure,
+            &mut last_external_ime,
+            true,
+            true,
+            false,
+        );
         assert_eq!(
             t1,
             SystemStateTransition {
                 secure_changed: true,
+                external_ime_changed: false,
                 menu_needs_sync: true,
             }
         );
         assert!(last_secure);
 
-        let t2 = evaluate_system_state(&mut last_trusted, &mut last_secure, true, true);
+        let t2 = evaluate_system_state(
+            &mut last_trusted,
+            &mut last_secure,
+            &mut last_external_ime,
+            true,
+            true,
+            true,
+        );
         assert_eq!(
             t2,
             SystemStateTransition {
                 secure_changed: false,
-                menu_needs_sync: false,
-            }
-        );
-
-        let t3 = evaluate_system_state(&mut last_trusted, &mut last_secure, true, false);
-        assert_eq!(
-            t3,
-            SystemStateTransition {
-                secure_changed: true,
+                external_ime_changed: true,
                 menu_needs_sync: true,
             }
         );
-        assert!(!last_secure);
+        assert!(last_external_ime);
+
+        let t3 = evaluate_system_state(
+            &mut last_trusted,
+            &mut last_secure,
+            &mut last_external_ime,
+            true,
+            true,
+            true,
+        );
+        assert_eq!(
+            t3,
+            SystemStateTransition {
+                secure_changed: false,
+                external_ime_changed: false,
+                menu_needs_sync: false,
+            }
+        );
     }
 
     #[test]
     fn untrusted_always_keeps_menu_synced() {
         let mut last_trusted = false;
         let mut last_secure = false;
-        let t = evaluate_system_state(&mut last_trusted, &mut last_secure, false, false);
+        let mut last_external_ime = false;
+        let t = evaluate_system_state(
+            &mut last_trusted,
+            &mut last_secure,
+            &mut last_external_ime,
+            false,
+            false,
+            false,
+        );
         assert_eq!(
             t,
             SystemStateTransition {
                 secure_changed: false,
+                external_ime_changed: false,
                 menu_needs_sync: true,
             }
         );
