@@ -72,10 +72,10 @@ Khi ngắt từ, trạng thái "còn khả năng" mà đã bị biến đổi c�
 
 ### 4. Từ điển chỉ xử lý phần mơ hồ
 
-Từ mơ hồ nằm trong một file dữ liệu, mỗi từ có bên mặc định thắng. Đề xuất ban đầu:
+Từ mơ hồ nằm trong một file dữ liệu (`data/english_wins.txt`), mỗi từ có bên mặc định thắng. Danh sách gồm cả từ tiếng Anh có chữ đôi bị luật gõ lặp làm hỏng (`error`→`eror`, `buffer`, `issue`, `message`, `office`, `password`, `session`, `suffix`, `www`), và `params` (ra `pấm`, là âm tiết hợp lệ). Đề xuất ban đầu:
 
 - **Tiếng Việt thắng:** `list rust this trust`
-- **Tiếng Anh thắng:** `core host major queue reset test theme there these tree`
+- **Tiếng Anh thắng:** `buffer core error host issue major message office params password queue reset session suffix test theme there these tree www`
 
 Người dùng đổi được từng từ. Quyết định ở lúc ngắt từ, không ở giữa từ. Nguồn 10.000 từ tiếng Anh dùng trong CI để tìm thêm từ mơ hồ; chỉ phần mơ hồ được nhúng.
 

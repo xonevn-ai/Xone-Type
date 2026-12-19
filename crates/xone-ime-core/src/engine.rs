@@ -5,6 +5,8 @@ use zeroize::Zeroize;
 use crate::chars::{parse_char, Letter, Mark, Tone};
 use crate::compose::{compose, Outcome};
 use crate::config::{EngineConfig, InputMethod};
+use crate::lexicon::{Lexicon, Winner};
+use crate::macros::MacroTable;
 
 const MAX_WORD_STROKES: usize = 32;
 
@@ -24,6 +26,8 @@ pub struct Edit<'a> {
 
 pub struct Engine {
     cfg: EngineConfig,
+    lexicon: Lexicon,
+    macros: MacroTable,
     strokes: Vec<char>,
     displayed: String,
     edit_buf: String,
@@ -43,6 +47,8 @@ impl Engine {
     pub fn new(cfg: EngineConfig) -> Self {
         Self {
             cfg,
+            lexicon: Lexicon::new(),
+            macros: MacroTable::new(),
             strokes: Vec::with_capacity(64),
             displayed: String::with_capacity(128),
             edit_buf: String::with_capacity(128),
@@ -51,6 +57,14 @@ impl Engine {
             locked_reverted: false,
             over_limit: false,
         }
+    }
+
+    pub fn set_word_override(&mut self, raw: &str, winner: Winner) {
+        self.lexicon.set_override(raw, winner);
+    }
+
+    pub fn macros_mut(&mut self) -> &mut MacroTable {
+        &mut self.macros
     }
 
     fn clear_sensitive(&mut self) {
@@ -109,15 +123,36 @@ impl Engine {
                     return self.empty_edit();
                 }
 
-                // Khi ngắt từ: Plausible mà không locked -> trả về phím thô
-                let final_text = if self.locked_reverted {
+                let raw: String = self.strokes.iter().collect();
+                let macro_hit = if self.cfg.enable_macros {
+                    self.macros
+                        .resolve(&self.displayed)
+                        .or_else(|| self.macros.resolve(&raw))
+                        .map(str::to_string)
+                } else {
+                    None
+                };
+
+                let final_text = if let Some(expanded) = macro_hit {
+                    expanded
+                } else if !self.cfg.auto_restore_english {
                     self.displayed.clone()
+                } else if self.locked_reverted {
+                    if self.lexicon.english_wins(&raw) {
+                        raw
+                    } else {
+                        self.displayed.clone()
+                    }
                 } else {
                     match self.last_outcome {
-                        Outcome::Valid | Outcome::Reverted => self.displayed.clone(),
-                        Outcome::Plausible | Outcome::Literal => {
-                            self.strokes.iter().collect::<String>()
+                        Outcome::Valid | Outcome::Reverted => {
+                            if self.lexicon.english_wins(&raw) {
+                                raw
+                            } else {
+                                self.displayed.clone()
+                            }
                         }
+                        Outcome::Plausible | Outcome::Literal => raw,
                     }
                 };
 

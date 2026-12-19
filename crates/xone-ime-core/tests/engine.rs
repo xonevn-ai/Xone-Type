@@ -127,3 +127,70 @@ fn backspace_mid_word_keeps_screen_synced_and_reverted_oo() {
     vni.reset();
     assert_eq!(type_keys(&mut vni, "hoa2\u{8}an"), "hoàn");
 }
+
+#[test]
+fn english_wins_on_boundary() {
+    let cases = [
+        ("error ", "error "),
+        ("params ", "params "),
+        ("password ", "password "),
+        ("test ", "test "),
+        ("www.", "www."),
+        ("rust ", "rút "),
+        ("list ", "lít "),
+        ("this ", "thí "),
+        ("tesst ", "test "),
+        ("data ", "data "),
+        ("nasa ", "nasa "),
+    ];
+    for (input, expected) in cases {
+        let mut eng = Engine::new(EngineConfig::default());
+        assert_eq!(type_keys(&mut eng, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn override_wins() {
+    use xone_ime_core::lexicon::Winner;
+    let mut eng = Engine::new(EngineConfig::default());
+    eng.set_word_override("rust", Winner::English);
+    assert_eq!(type_keys(&mut eng, "rust "), "rust ");
+}
+
+#[test]
+fn macro_expands() {
+    let mut eng = Engine::new(EngineConfig::default());
+    eng.macros_mut().insert("vn", "Việt Nam");
+    assert_eq!(type_keys(&mut eng, "vn "), "Việt Nam ");
+}
+
+#[test]
+fn macro_off() {
+    let mut eng = Engine::new(EngineConfig {
+        enable_macros: false,
+        ..Default::default()
+    });
+    eng.macros_mut().insert("vn", "Việt Nam");
+    assert_eq!(type_keys(&mut eng, "vn "), "vn ");
+}
+
+#[test]
+fn boundary_contract() {
+    let mut eng = Engine::new(EngineConfig::default());
+    for ch in ['t', 'e', 's', 't'] {
+        eng.press(Key::Char(ch));
+    }
+    let ed = eng.press(Key::Boundary(' '));
+    assert_eq!(ed.delete, 2);
+    assert_eq!(ed.insert, "est");
+    assert!(!ed.consume);
+}
+
+#[test]
+fn auto_restore_off_keeps_displayed() {
+    let mut eng = Engine::new(EngineConfig {
+        auto_restore_english: false,
+        ..Default::default()
+    });
+    assert_eq!(type_keys(&mut eng, "test "), "tét ");
+}
