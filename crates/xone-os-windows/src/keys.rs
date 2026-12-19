@@ -154,6 +154,17 @@ impl ModState {
     }
 }
 
+/// Ngôn ngữ nhập mà Windows đã có bộ gõ riêng: XONE phải tạm dừng để không xử lý hai lần.
+/// - `0x042A` tiếng Việt: bàn phím Vietnamese Telex của Windows (TIP) hoặc bố cục Vietnamese
+///   (phím số ra `ă â ê…`). HKL không cho biết TIP nào đang bật, nên coi cả ngôn ngữ là bộ gõ ngoài.
+/// - Trung (`0x0404`, `0x0804`, `0x0C04`, `0x1004`, `0x1404`), Nhật `0x0411`, Hàn `0x0412`.
+pub fn is_external_ime_lang(langid: u16) -> bool {
+    matches!(
+        langid,
+        0x042A | 0x0404 | 0x0804 | 0x0C04 | 0x1004 | 0x1404 | 0x0411 | 0x0412
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyClass {
     Backspace,
@@ -237,6 +248,16 @@ mod tests {
         assert_eq!(m.key_state_for_text()[VK_CAPITAL as usize], 0x01);
         m.update(VK_CAPITAL, 0x3A, false);
         assert!(!m.caps);
+    }
+
+    #[test]
+    fn vietnamese_and_cjk_input_languages_pause_xone() {
+        // HKL 0x0409042A: ngôn ngữ Vietnamese (low word) trên bố cục US.
+        assert!(is_external_ime_lang(0x042A));
+        assert!(is_external_ime_lang(0x0411));
+        assert!(is_external_ime_lang(0x0804));
+        assert!(!is_external_ime_lang(0x0409));
+        assert!(!is_external_ime_lang(0x0407));
     }
 
     #[test]

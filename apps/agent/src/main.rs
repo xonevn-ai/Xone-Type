@@ -70,7 +70,9 @@ mod desktop {
     };
 
     #[cfg(target_os = "windows")]
-    use xone_os_windows::compat::{frontmost_app, TapNotice, WindowsTap as MacOsTap};
+    use xone_os_windows::compat::{
+        frontmost_app, is_keyboard_layout_active, TapNotice, WindowsTap as MacOsTap,
+    };
 
     use crate::icon::{build_tray_icon, TrayBadge};
 
@@ -99,7 +101,7 @@ mod desktop {
     }
     #[cfg(not(target_os = "macos"))]
     fn register_app_activation_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn is_keyboard_layout_active() -> bool {
         true
     }
@@ -752,7 +754,11 @@ mod desktop {
                 "Secure Input: Tắt"
             });
             self.item_input_source.set_text(if external_ime {
-                "macOS đang dùng bộ gõ khác. Hãy chọn bàn phím ABC"
+                if cfg!(target_os = "windows") {
+                    "Windows đang dùng bộ gõ khác (Vietnamese/CJK) — XONE tạm dừng. Chọn ENG"
+                } else {
+                    "macOS đang dùng bộ gõ khác. Hãy chọn bàn phím ABC"
+                }
             } else {
                 "Nguồn nhập: Bố cục bàn phím"
             });

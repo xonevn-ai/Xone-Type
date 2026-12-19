@@ -103,6 +103,16 @@ impl Layout {
     pub fn raw(self) -> HKL {
         self.0
     }
+
+    /// Mã ngôn ngữ (LANGID) ở 16 bit thấp của HKL.
+    pub fn langid(self) -> u16 {
+        (self.0 as usize & 0xFFFF) as u16
+    }
+
+    /// Ngôn ngữ nhập đang có bộ gõ riêng của Windows (Vietnamese, CJK).
+    pub fn is_external_ime(self) -> bool {
+        crate::keys::is_external_ime_lang(self.langid())
+    }
 }
 
 pub fn foreground_window() -> Window {

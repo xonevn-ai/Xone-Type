@@ -29,8 +29,9 @@ impl WindowsTap {
             Box::new(move |n| match n {
                 HookNotice::ToggledEnabled(on) => on_notice(TapNotice::ToggledEnabled(on)),
                 HookNotice::OpenEmojiPicker => on_notice(TapNotice::OpenEmojiPicker),
-                // Hook tự gắn lại; agent không cần làm gì.
-                HookNotice::Reinstalled { .. } => {}
+                // Hook tự gắn lại; trạng thái bộ gõ ngoài agent tự đọc mỗi giây
+                // (`is_keyboard_layout_active`) để đổi icon.
+                HookNotice::Reinstalled { .. } | HookNotice::ExternalImeChanged(_) => {}
             }),
         )?;
         Ok(Self { hook })
@@ -98,6 +99,12 @@ impl WindowsTap {
     pub fn is_disabled_by_timeout(&self) -> bool {
         false
     }
+}
+
+/// `false` khi cửa sổ đang dùng chọn ngôn ngữ nhập có bộ gõ riêng (Vietnamese Telex của
+/// Windows, CJK): agent hiện trạng thái tạm dừng.
+pub fn is_keyboard_layout_active() -> bool {
+    !crate::sys::foreground_layout().is_external_ime()
 }
 
 /// Ứng dụng đang dùng: (tên tệp chạy chữ thường, pid).

@@ -73,6 +73,8 @@ pub enum HookNotice {
     Reinstalled {
         ok: bool,
     },
+    /// Cửa sổ đang dùng chuyển sang/ra ngôn ngữ nhập có bộ gõ riêng (XONE tạm dừng/chạy lại).
+    ExternalImeChanged(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,6 +103,8 @@ struct Local {
     mods: ModState,
     /// Vừa có phím chết: phím chữ kế tiếp do ứng dụng tự ghép, ta không đưa vào lõi.
     dead_pending: bool,
+    /// Lần cuối thấy ngôn ngữ nhập có bộ gõ riêng (Vietnamese Telex của Windows, CJK).
+    external_ime: bool,
 }
 
 struct Job {
@@ -293,6 +297,17 @@ fn handle_key(shared: &Shared, kb: &KBDLLHOOKSTRUCT) -> Decision {
             KeyClass::Text => {
                 let layout = foreground_layout();
                 prof.mark(1);
+                let external = layout.is_external_ime();
+                if external != local.external_ime {
+                    local.external_ime = external;
+                    lock_session(&shared.session)
+                        .handle(SessionEvent::ExternalImeChanged(external));
+                    (shared.on_notice)(HookNotice::ExternalImeChanged(external));
+                }
+                if external {
+                    // Bộ gõ của Windows đang xử lý phím: XONE đứng yên.
+                    return Decision::Pass;
+                }
                 let text = to_unicode(vk, kb.scanCode, &mods, layout);
                 prof.mark(2);
                 match text {
@@ -546,6 +561,7 @@ fn reinstall(shared: &Shared) {
     *lock_recover(&shared.local) = Local {
         mods: ModState::default(),
         dead_pending: false,
+        external_ime: false,
     };
     (shared.on_notice)(HookNotice::Reinstalled { ok });
 }
@@ -630,6 +646,7 @@ impl WindowsHook {
             local: Mutex::new(Local {
                 mods: ModState::default(),
                 dead_pending: false,
+                external_ime: false,
             }),
             gate: Mutex::new(Gate::default()),
             latencies: Mutex::new(LatencyRing::default()),

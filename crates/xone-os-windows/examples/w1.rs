@@ -185,6 +185,9 @@ mod win {
                 }
                 HookNotice::ToggledEnabled(on) => eprintln!("[w1] bật/tắt tiếng Việt: {on}"),
                 HookNotice::OpenEmojiPicker => eprintln!("[w1] mở bảng emoji"),
+                HookNotice::ExternalImeChanged(on) => {
+                    eprintln!("[w1] bộ gõ khác của Windows đang bật, XONE tạm dừng: {on}")
+                }
             }),
         )
         .expect("không gắn được hook")
@@ -212,6 +215,12 @@ mod win {
             }
         }
         1
+    }
+
+    fn window_title(w: Window) -> String {
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(w.raw(), buf.as_mut_ptr(), buf.len() as i32) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 
     fn focus_window(needle: &str) -> Window {
@@ -466,9 +475,16 @@ mod win {
             match arg(args, "--prefocus").as_deref() {
                 Some("ctrl-l") => chord(VK_CONTROL, b'L' as u16),
                 Some("f5") => {
-                    // Tải lại trang: trang tự đặt văn bản có sẵn và con trỏ.
+                    // Tải lại trang: trang tự đặt văn bản có sẵn, con trỏ, rồi đổi tiêu đề. Chờ
+                    // tiêu đề đổi để không gõ khi trang còn đang tải.
+                    let before = window_title(hwnd);
                     tap(VK_F5, Duration::from_millis(30));
-                    sleep(Duration::from_millis(2_000));
+                    let t = Instant::now();
+                    while window_title(hwnd) == before && t.elapsed() < Duration::from_secs(10) {
+                        sleep(Duration::from_millis(50));
+                    }
+                    assert_ne!(window_title(hwnd), before, "trang không tải lại trong 10 s");
+                    sleep(Duration::from_millis(400));
                 }
                 _ => {}
             }
@@ -526,6 +542,11 @@ mod win {
             println!(
                 "[w1] app={app_id} wpm={wpm} lượt={run}/{runs} từ={words} giây={secs:.1} khớp={}",
                 if ok { "ĐẠT" } else { "SAI" }
+            );
+            println!(
+                "[w1] cổng: phím_đi_thẳng_do_sự_cố={} nét_còn_chờ={}",
+                hook.bypass_count(),
+                hook.outstanding()
             );
             println!("[w1] {}", fmt_stats(stats));
             println!("[w1] luồng chèn, mỗi SendInput: {}", fmt_stats(inject));
