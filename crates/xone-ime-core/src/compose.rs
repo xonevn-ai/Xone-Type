@@ -178,7 +178,7 @@ fn compose_with_method(strokes: &[char], cfg: &EngineConfig, raw_text: &str) -> 
         let lower = ch.to_ascii_lowercase();
         let is_adjacent_repeat = prev_key_lower == Some(lower);
 
-        // Nếu đang khoá (Reverted): bỏ qua dấu phụ, vẫn cho phép đặt thanh nếu tạo ra âm tiết hợp lệ/plausible
+        // Nếu đang khoá (Reverted): bỏ qua dấu phụ, vẫn cho phép đặt thanh chỉ khi kết quả là Valid
         if locked {
             let has_vowel = letters.iter().any(|l| l.is_vowel());
             if has_vowel && tone == Tone::None {
@@ -188,7 +188,7 @@ fn compose_with_method(strokes: &[char], cfg: &EngineConfig, raw_text: &str) -> 
                 };
                 if let Some(t) = tone_key {
                     if t != Tone::None
-                        && classify_normalized(&letters, t, explicit_u_horn) != Verdict::Invalid
+                        && classify_normalized(&letters, t, explicit_u_horn) == Verdict::Valid
                     {
                         tone = t;
                         prev_key_lower = Some(lower);

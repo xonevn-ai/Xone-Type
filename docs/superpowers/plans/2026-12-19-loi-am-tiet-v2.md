@@ -122,7 +122,7 @@ pub fn compose(strokes: &[char], cfg: &EngineConfig) -> Composed;
 ```
 
 **Thuật toán** — duyệt từng phím:
-1. Đang khoá (`Reverted`): phím dấu phụ luôn nối nguyên phím; phím thanh vẫn có tác dụng (để xử lý từ mượn có `oo` như `sooocs`→`soóc`) nếu các chữ hiện có cộng thanh đó là Valid hoặc Plausible, ngược lại nối nguyên phím.
+1. Đang khoá (`Reverted`): phím dấu phụ luôn nối nguyên phím; phím thanh vẫn có tác dụng (để xử lý từ mượn có `oo` như `sooocs`→`soóc`) nếu các chữ hiện có cộng thanh đó là **Valid** (không nhận Plausible), ngược lại nối nguyên phím.
 2. Phím thanh, khi đã có nguyên âm: thanh đang có trùng phím này **và phím ngay trước cùng phím này** (không kể hoa/thường) → bỏ thanh, nối nguyên phím, khoá; nếu không liền nhau thì là chữ thường. `z` khi chưa có thanh → chữ thường. Còn lại đặt thử; nếu `classify` ra Invalid thì coi là chữ thường.
 3. Phím dấu phụ (`a e o w`, và `d` khi chữ đầu là `d/đ`): cùng cách làm, lặp lại **khi hai phím liền nhau** thì bỏ dấu, nối nguyên phím, khoá; không liền nhau thì coi là chữ thường. Thử nguyên âm từ phải sang trái, lấy chữ đầu tiên không ra Invalid (`muaw`→`mưa`, `quaw`→`quă`). `w` trên `uo` gắn móc cả hai và lặp lại (liền nhau) thì bỏ cả hai; chỉ đặt lại `explicit_u_horn = false` khi `u` chưa có móc. `w` không có nguyên âm nào để gắn → thành `ư`; lặp lại (liền nhau) thì thành `w`.
 4. Còn lại: nối chữ.

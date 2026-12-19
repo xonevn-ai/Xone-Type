@@ -195,6 +195,8 @@ fn compose_loanwords_with_oo() {
         ("booongs", "boóng"),
         ("xooong", "xoong"),
         ("tooo", "too"),
+        ("booost", "boost"),
+        ("tooos", "toos"),
     ] {
         let res = compose(&input.chars().collect::<Vec<_>>(), &EngineConfig::default());
         assert_eq!(res.text, expected, "{input}");
