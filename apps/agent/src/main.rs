@@ -436,6 +436,7 @@ mod desktop {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SystemStateTransition {
     secure_changed: bool,
@@ -443,6 +444,7 @@ struct SystemStateTransition {
     menu_needs_sync: bool,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn evaluate_system_state(
     last_trusted: &mut bool,
     last_secure: &mut bool,
