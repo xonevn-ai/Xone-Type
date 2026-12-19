@@ -7,7 +7,9 @@
 
 > **Bộ gõ tiếng Việt mã nguồn mở (MIT)** cho **Desktop Windows, macOS và Ubuntu (Linux)** — phát triển và mở nguồn bởi [**XONE Media (`xone.vn`)**](https://xone.vn).
 >
-> *Trạng thái: bản **macOS** (13 trở lên, Apple Silicon và Intel) đã gõ được, có cửa sổ Cài đặt và bảng emoji, đang chuẩn bị phát hành lần đầu. **Windows** và **Ubuntu** chưa dùng được, làm tiếp theo [lộ trình ADR-0004](./docs/adr/0004-workspace-lo-trinh-phat-hanh.md).*
+> **Tải về:** [XONE Type cho macOS](https://github.com/xonevn-ai/Xone-Type/releases/latest) (macOS 13 trở lên, chip Apple và Intel, đã được Apple công chứng).
+>
+> *Windows và Ubuntu chưa có bản tải về; Windows đang làm theo [kế hoạch này](./docs/windows/KE-HOACH.md).*
 
 ---
 
@@ -63,7 +65,7 @@ XONE_SIGN_IDENTITY="-" ./scripts/release_macos.sh
 XONE_SIGN_IDENTITY="Developer ID Application: ..." XONE_NOTARY_PROFILE=xone ./scripts/release_macos.sh
 ```
 
-Đẩy tag `v<phiên bản>` thì GitHub Actions dựng và tạo bản phát hành **nháp**; người phụ trách tự bấm công bố. Cần các secret `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`.
+Đẩy tag `v<phiên bản>` thì GitHub Actions dựng và tạo bản phát hành **nháp**; người phụ trách tự bấm công bố. Chỉ chạy khi biến repo `MACOS_RELEASE_ON_TAG` là `true`. Cần các secret `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`.
 
 ---
 
