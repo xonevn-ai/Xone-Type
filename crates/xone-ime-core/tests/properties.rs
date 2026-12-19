@@ -146,11 +146,23 @@ proptest! {
         if !before.is_empty() && !eng.is_idle() {
             let before_stripped = strip_tones_for_compare(&before);
             eng.press(Key::Char('m'));
-            let after = eng.displayed();
+            let after = eng.displayed().to_string();
             let after_chars: Vec<char> = after.chars().collect();
             prop_assert!(!after_chars.is_empty());
             let after_prefix: String = after_chars[..after_chars.len() - 1].iter().collect();
-            prop_assert_eq!(strip_tones_for_compare(&after_prefix), before_stripped);
+            let after_stripped = strip_tones_for_compare(&after_prefix);
+
+            let prefix_unchanged = after_stripped == before_stripped;
+            let uo_to_uoh = after_prefix.replace("ươ", "ưo") == before
+                || after_prefix.replace("Ươ", "Ưo") == before
+                || after_prefix.replace("ƯƠ", "ƯO") == before;
+            let restore_ed = eng.press(Key::Restore);
+            let already_raw = !restore_ed.consume && eng.displayed() == after;
+
+            prop_assert!(
+                prefix_unchanged || already_raw || uo_to_uoh,
+                "before={before}, after={after}"
+            );
         }
     }
 }

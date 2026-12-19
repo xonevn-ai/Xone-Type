@@ -68,7 +68,7 @@ Khi ngắt từ, trạng thái "còn khả năng" mà đã bị biến đổi c�
 - **Gõ lặp** trả đúng phím gốc, đúng hoa/thường, rồi khoá biến đổi đến hết từ.
 - **`z` và `0`** chỉ bị nuốt khi từ đang có thanh để xoá.
 - **Tốc ký cuối từ `g/h/k`** đổi âm cuối trước khi tra bảng. Mặc định tắt. `k`→`ch` nhường cho `ăk`.
-- **Backspace** xoá đúng ký tự cuối trên màn hình và bỏ các phím tạo ra nó. Phím thanh được giữ nếu từ vẫn còn nguyên âm. Dấu chỉ được đặt lại ở phím kế tiếp.
+- **Backspace** xoá đúng ký tự cuối trên màn hình. Nếu chưa khoá, thử bỏ phím cuối của `strokes` và dựng lại; khớp chữ trên màn hình thì giữ `strokes` đó, không khớp mới mã hoá ngược các chữ còn lại cộng phím thanh nếu từ còn nguyên âm (dời thanh ở phím kế tiếp). Nếu không khớp cả sau mã hoá ngược thì giữ khoá đến hết từ.
 
 ### 4. Từ điển chỉ xử lý phần mơ hồ
 

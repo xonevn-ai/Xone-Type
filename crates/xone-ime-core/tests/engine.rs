@@ -142,6 +142,8 @@ fn backspace_unified_rule_cases() {
         ("sooocs\u{8}c", "soóc"),
         ("vieetj\u{1b}\u{8}j", "vieetj"),
         ("cast\u{8}e ", "case "),
+        ("param\u{8}s ", "paras "),
+        ("error\u{8}r ", "error "),
         ("hoaf\u{8}k", "hok"),
         ("hoaf\u{8}e", "hoè"),
     ];

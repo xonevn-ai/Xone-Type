@@ -240,6 +240,20 @@ impl Engine {
                     return self.empty_edit();
                 }
 
+                // Nếu chưa locked_reverted, thử bỏ phím cuối của strokes trước khi mã hoá ngược
+                if !self.locked_reverted && !self.strokes.is_empty() {
+                    let popped = self.strokes.pop();
+                    let trial = compose(&self.strokes, &self.cfg);
+                    if trial.text == self.displayed {
+                        self.last_outcome = trial.outcome;
+                        self.last_tone = trial.tone;
+                        return self.empty_edit();
+                    }
+                    if let Some(c) = popped {
+                        self.strokes.push(c);
+                    }
+                }
+
                 // Một luật chung duy nhất: mã hoá ngược -> compose -> so các chữ kèm dấu phụ (bỏ qua thanh)
                 let kept_tone = self.last_tone;
                 reverse_encode_into(&self.displayed, kept_tone, self.cfg, &mut self.strokes);
