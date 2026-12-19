@@ -196,6 +196,18 @@ impl Engine {
                 }
 
                 let res = compose(&self.strokes, &self.cfg);
+                if self.last_tone != Tone::None
+                    && extract_tone(&self.displayed) == Tone::None
+                    && res.outcome == Outcome::Literal
+                {
+                    self.locked_reverted = true;
+                    self.last_outcome = Outcome::Reverted;
+                    self.displayed.push(ch);
+                    self.strokes.zeroize();
+                    self.strokes.extend(self.displayed.chars());
+                    return self.empty_edit();
+                }
+
                 self.last_outcome = res.outcome;
                 self.last_tone = res.tone;
 

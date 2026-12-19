@@ -141,6 +141,9 @@ fn backspace_unified_rule_cases() {
         ("xooong\u{8}g", "xoong"),
         ("sooocs\u{8}c", "soóc"),
         ("vieetj\u{1b}\u{8}j", "vieetj"),
+        ("cast\u{8}e ", "case "),
+        ("hoaf\u{8}k", "hok"),
+        ("hoaf\u{8}e", "hoè"),
     ];
     for (input, expected) in cases {
         let mut eng = Engine::new(EngineConfig::default());
