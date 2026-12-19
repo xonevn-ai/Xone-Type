@@ -11,7 +11,13 @@ use crate::ffi::{
 };
 
 pub const XONE_EVENT_TAG: i64 = 0x584F_4E45_5459_5045;
-pub const DEFAULT_UNICODE_KEYCODE: u16 = 0xFF;
+/// Mã phím mang chuỗi Unicode khi chèn: `kVK_ISO_Section` (phím `§` của bàn phím ISO).
+///
+/// Đo trên macOS bằng `spike_1000_words --inject-vk`:
+/// - Mã `0x7F` và `0xFF`: macOS bỏ sự kiện, chữ chèn không tới cửa sổ.
+/// - Mã `0` là phím `A`, có thể trùng phím người dùng đang giữ khi gõ gối.
+/// - `0x0A` tới cửa sổ đầy đủ và không trùng phím chữ, số hay dấu cách.
+pub const DEFAULT_UNICODE_KEYCODE: u16 = 0x0A;
 const VK_DELETE: u16 = 0x33;
 const MAX_UTF16_CHUNK: usize = 20;
 
@@ -105,6 +111,15 @@ unsafe fn post_key_tap(proxy: CgEventTapProxy, source: CgEventSourceRef, keycode
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_keycode_is_deliverable_and_not_a_typing_key() {
+        let dropped_by_macos = [0x7F, 0xFF];
+        assert!(!dropped_by_macos.contains(&DEFAULT_UNICODE_KEYCODE));
+        // Phím trên bàn phím ANSI nằm trong 0x00..=0x35, trừ 0x0A và 0x34.
+        let mut ansi_keys = (0x00..=0x35u16).filter(|vk| !matches!(vk, 0x0A | 0x34));
+        assert!(!ansi_keys.any(|vk| vk == DEFAULT_UNICODE_KEYCODE));
+    }
 
     #[test]
     fn utf16_chunk_never_splits_surrogate_pair() {

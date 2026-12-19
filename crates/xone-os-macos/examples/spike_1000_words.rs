@@ -6,7 +6,7 @@
 //!   --wpm 120|200|both     (mặc định: both)
 //!   --mode seq|overlap|both (mặc định: both)
 //!   --words <số>           (mặc định: 1000)
-//!   --inject-vk <số>       (mặc định: 255 / 0xFF; truyền 0 để tái hiện mã phím 0)
+//!   --inject-vk <số>       (mặc định: 10 / 0x0A; truyền 255 để tái hiện lỗi mất chữ)
 //!   --seed <số>            (mặc định: 6363390633500152345)
 
 #[cfg(not(target_os = "macos"))]
