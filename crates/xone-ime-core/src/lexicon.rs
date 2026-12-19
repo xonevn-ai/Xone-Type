@@ -50,3 +50,28 @@ impl Lexicon {
             .is_ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_wins_sorted_unique_lowercase() {
+        let words = default_english_wins();
+        assert!(!words.is_empty());
+        for (i, &w) in words.iter().enumerate() {
+            assert_eq!(w, w.to_ascii_lowercase(), "not lowercase: {w}");
+            assert!(
+                w.chars().all(|c| c.is_ascii_lowercase()),
+                "non a-z char in {w}"
+            );
+            if i > 0 {
+                assert!(
+                    words[i - 1] < w,
+                    "not strictly sorted/unique at {i}: {} >= {w}",
+                    words[i - 1]
+                );
+            }
+        }
+    }
+}

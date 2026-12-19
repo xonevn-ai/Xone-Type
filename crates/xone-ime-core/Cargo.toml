@@ -13,3 +13,6 @@ zeroize = "1.8"
 [features]
 default = []
 serde = ["dep:serde"]
+
+[dev-dependencies]
+proptest = "1"

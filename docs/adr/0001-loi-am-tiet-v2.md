@@ -72,12 +72,9 @@ Khi ngắt từ, trạng thái "còn khả năng" mà đã bị biến đổi c�
 
 ### 4. Từ điển chỉ xử lý phần mơ hồ
 
-Từ mơ hồ nằm trong một file dữ liệu (`data/english_wins.txt`), mỗi từ có bên mặc định thắng. Danh sách gồm cả từ tiếng Anh có chữ đôi bị luật gõ lặp làm hỏng (`error`→`eror`, `buffer`, `issue`, `message`, `office`, `password`, `session`, `suffix`, `www`), và `params` (ra `pấm`, là âm tiết hợp lệ). Đề xuất ban đầu:
+Từ mơ hồ nằm trong hai file dữ liệu: `crates/xone-ime-core/data/english_wins.txt` (tiếng Anh thắng) và `crates/xone-ime-core/tests/data/vietnamese_wins.txt` (tiếng Việt thắng). Nguyên tắc phân định: **Chữ Việt có thật, gõ theo cách chuẩn, thì tiếng Việt thắng, vì `Esc` lấy lại được tiếng Anh còn chiều ngược lại thì không.**
 
-- **Tiếng Việt thắng:** `list rust this trust`
-- **Tiếng Anh thắng:** `buffer core error host issue major message office params password queue reset session suffix test theme there these tree www`
-
-Người dùng đổi được từng từ. Quyết định ở lúc ngắt từ, không ở giữa từ. Nguồn 10.000 từ tiếng Anh dùng trong CI để tìm thêm từ mơ hồ; chỉ phần mơ hồ được nhúng.
+Người dùng đổi được từng từ. Quyết định ở lúc ngắt từ, không ở giữa từ. Nguồn 10.000 từ tiếng Anh dùng trong CI để tìm thêm từ mơ hồ; chỉ phần tiếng Anh thắng được nhúng.
 
 ### 5. Riêng tư
 
