@@ -339,6 +339,10 @@ impl MacOsTap {
         lock_session_recover(&self.shared.session).add_macro(trigger, expansion);
     }
 
+    pub fn replace_macros(&self, items: Vec<(String, String)>) {
+        lock_session_recover(&self.shared.session).replace_macros(items);
+    }
+
     pub fn set_current_app(&self, app_id: String) {
         lock_session_recover(&self.shared.session).handle(SessionEvent::FocusChanged { app_id });
     }

@@ -11,6 +11,11 @@ mod icon;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop {
+    use std::io::BufReader;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -18,13 +23,16 @@ mod desktop {
     use winit::application::ApplicationHandler;
     use winit::event::WindowEvent;
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+    use xone_config::{AppConfig, SnippetConfig};
     use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
+    use xone_ipc::{AgentStatus, IpcMessage, IpcRequest, IPC_VERSION};
 
     #[cfg(target_os = "macos")]
     use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 
     #[cfg(target_os = "macos")]
     use xone_os_macos::{
+        autostart::{is_autostart_enabled, set_autostart},
         focus::{frontmost_bundle_id, register_app_activation_observer},
         input_source::{
             is_keyboard_layout_active, open_keyboard_settings, register_input_source_observer,
@@ -63,16 +71,30 @@ mod desktop {
     fn open_keyboard_settings() {}
     #[cfg(not(target_os = "macos"))]
     fn register_input_source_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
+    #[cfg(not(target_os = "macos"))]
+    fn is_autostart_enabled() -> bool {
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn set_autostart(_enabled: bool) -> Result<bool, String> {
+        Err("Chưa hỗ trợ autostart trên hệ điều hành này".into())
+    }
 
-    #[derive(Debug, Clone)]
+    #[derive(Debug)]
     pub enum AgentWakeup {
         Menu(MenuId),
         FocusChanged,
         InputSourceChanged,
         Tap(TapNotice),
+        IpcReloadConfig(mpsc::Sender<Result<AgentStatus, String>>),
+        IpcSetEnabled {
+            enabled: bool,
+            reply: mpsc::Sender<Result<AgentStatus, String>>,
+        },
     }
 
     struct AgentMenuIds {
+        open_settings: MenuId,
         toggle_enabled: MenuId,
         method_telex: MenuId,
         method_vni: MenuId,
@@ -83,8 +105,235 @@ mod desktop {
         quit: MenuId,
     }
 
+    #[cfg(unix)]
+    struct IpcHub {
+        status: Mutex<AgentStatus>,
+        subscribers: Mutex<Vec<std::os::unix::net::UnixStream>>,
+    }
+
+    #[cfg(unix)]
+    impl IpcHub {
+        fn new(initial: AgentStatus) -> Self {
+            Self {
+                status: Mutex::new(initial),
+                subscribers: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn update_and_broadcast(&self, next: AgentStatus) {
+            let changed = {
+                let mut guard = self.status.lock().unwrap_or_else(|p| p.into_inner());
+                if *guard == next {
+                    false
+                } else {
+                    *guard = next.clone();
+                    true
+                }
+            };
+            if !changed {
+                return;
+            }
+            let msg = IpcMessage::StatusChanged {
+                v: IPC_VERSION,
+                status: next,
+            };
+            let mut subs = self.subscribers.lock().unwrap_or_else(|p| p.into_inner());
+            subs.retain_mut(|stream| xone_ipc::write_json_line(stream, &msg).is_ok());
+        }
+
+        fn current_status(&self) -> AgentStatus {
+            self.status
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+    }
+
+    #[cfg(unix)]
+    fn start_ipc_server(
+        sock_path: PathBuf,
+        hub: Arc<IpcHub>,
+        proxy: EventLoopProxy<AgentWakeup>,
+    ) -> Option<PathBuf> {
+        let listener = match xone_ipc::unix::bind_socket(&sock_path) {
+            Ok(l) => l,
+            Err(_) => return None,
+        };
+        let cleanup_path = sock_path;
+
+        let _ = thread::Builder::new()
+            .name("xone-ipc-server".into())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    let stream = match incoming {
+                        Ok(s) => s,
+                        Err(_) => break,
+                    };
+                    if xone_ipc::unix::verify_same_uid(&stream).is_err() {
+                        continue;
+                    }
+                    let hub_c = Arc::clone(&hub);
+                    let proxy_c = proxy.clone();
+                    let _ = thread::Builder::new()
+                        .name("xone-ipc-client".into())
+                        .spawn(move || handle_ipc_client(stream, hub_c, proxy_c));
+                }
+            });
+
+        Some(cleanup_path)
+    }
+
+    #[cfg(unix)]
+    fn handle_ipc_client(
+        stream: std::os::unix::net::UnixStream,
+        hub: Arc<IpcHub>,
+        proxy: EventLoopProxy<AgentWakeup>,
+    ) {
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream);
+        let mut subscribed = false;
+
+        while let Ok(line) = xone_ipc::read_bounded_line(&mut reader) {
+            let req: IpcRequest = match serde_json::from_str(&line) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = xone_ipc::write_json_line(
+                        &mut writer,
+                        &IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: format!("Lệnh IPC không hợp lệ: {e}"),
+                        },
+                    );
+                    continue;
+                }
+            };
+            if req.version() != IPC_VERSION {
+                let _ = xone_ipc::write_json_line(
+                    &mut writer,
+                    &IpcMessage::Error {
+                        v: IPC_VERSION,
+                        message: format!("Phiên bản IPC không hỗ trợ: {}", req.version()),
+                    },
+                );
+                continue;
+            }
+
+            let resp = match req {
+                IpcRequest::Hello { .. } => {
+                    if !subscribed {
+                        if let Ok(sub_stream) = writer.try_clone() {
+                            let mut subs =
+                                hub.subscribers.lock().unwrap_or_else(|p| p.into_inner());
+                            subs.push(sub_stream);
+                            subscribed = true;
+                        }
+                    }
+                    IpcMessage::HelloAck {
+                        v: IPC_VERSION,
+                        protocol: IPC_VERSION,
+                    }
+                }
+                IpcRequest::GetStatus { .. } => IpcMessage::Status {
+                    v: IPC_VERSION,
+                    status: hub.current_status(),
+                },
+                IpcRequest::ReloadConfig { .. } => {
+                    let (tx, rx) = mpsc::channel();
+                    if proxy.send_event(AgentWakeup::IpcReloadConfig(tx)).is_err() {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        match rx.recv_timeout(Duration::from_secs(2)) {
+                            Ok(Ok(status)) => IpcMessage::Status {
+                                v: IPC_VERSION,
+                                status,
+                            },
+                            Ok(Err(message)) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message,
+                            },
+                            Err(_) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message: "Quá thời gian chờ agent tải lại cấu hình".into(),
+                            },
+                        }
+                    }
+                }
+                IpcRequest::SetEnabled { enabled, .. } => {
+                    let (tx, rx) = mpsc::channel();
+                    if proxy
+                        .send_event(AgentWakeup::IpcSetEnabled { enabled, reply: tx })
+                        .is_err()
+                    {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        match rx.recv_timeout(Duration::from_secs(2)) {
+                            Ok(Ok(status)) => IpcMessage::Status {
+                                v: IPC_VERSION,
+                                status,
+                            },
+                            Ok(Err(message)) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message,
+                            },
+                            Err(_) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message: "Quá thời gian chờ agent cập nhật trạng thái".into(),
+                            },
+                        }
+                    }
+                }
+            };
+
+            if xone_ipc::write_json_line(&mut writer, &resp).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn enabled_macros(snippets: &[SnippetConfig]) -> Vec<(String, String)> {
+        snippets
+            .iter()
+            .filter(|s| s.enabled && !s.trigger.trim().is_empty())
+            .map(|s| (s.trigger.clone(), s.expansion.clone()))
+            .collect()
+    }
+
+    fn open_settings_window() {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(macos_dir) = exe.parent() {
+                    let helpers_app = macos_dir.join("../Helpers/XONE Type Settings.app");
+                    if helpers_app.exists() {
+                        let _ = Command::new("open").arg(helpers_app).spawn();
+                        return;
+                    }
+                    let sibling_app = macos_dir.join("XONE Type Settings.app");
+                    if sibling_app.exists() {
+                        let _ = Command::new("open").arg(sibling_app).spawn();
+                        return;
+                    }
+                }
+            }
+            let _ = Command::new("open")
+                .args(["-b", "vn.xone.type.settings"])
+                .spawn();
+        }
+    }
+
     struct AgentApp {
         cfg: EngineConfig,
+        snippets: Vec<SnippetConfig>,
+        autostart: bool,
+        config_warning: Option<String>,
         tap: Option<MacOsTap>,
         tray: Option<TrayIcon>,
         proxy: EventLoopProxy<AgentWakeup>,
@@ -97,14 +346,39 @@ mod desktop {
         item_permission: MenuItem,
         item_secure: MenuItem,
         item_input_source: MenuItem,
+        item_config_warning: MenuItem,
         last_app: String,
         last_trusted: bool,
         last_secure: bool,
         last_external_ime: bool,
         disabled_by_timeout: bool,
+        #[cfg(unix)]
+        ipc_hub: Arc<IpcHub>,
+        #[cfg(unix)]
+        socket_cleanup_path: Option<PathBuf>,
+    }
+
+    impl Drop for AgentApp {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            if let Some(path) = self.socket_cleanup_path.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     impl AgentApp {
+        fn current_status(&self, trusted: bool, secure: bool, external_ime: bool) -> AgentStatus {
+            AgentStatus {
+                enabled: self.cfg.enabled,
+                accessibility_trusted: trusted,
+                secure_input: secure,
+                external_ime,
+                disabled_by_timeout: self.disabled_by_timeout,
+                config_warning: self.config_warning.clone(),
+            }
+        }
+
         fn sync_menu_and_icon(&mut self, trusted: bool, secure: bool, external_ime: bool) {
             self.item_enabled.set_checked(self.cfg.enabled);
             self.item_telex
@@ -135,6 +409,12 @@ mod desktop {
             });
             self.item_input_source.set_enabled(external_ime);
 
+            self.item_config_warning
+                .set_text(match &self.config_warning {
+                    Some(_) => "Cấu hình: Lỗi config.toml — đang chạy mặc định",
+                    None => "Cấu hình: Hợp lệ",
+                });
+
             let badge = if !trusted || secure || external_ime || self.disabled_by_timeout {
                 TrayBadge::Blocked
             } else if self.cfg.enabled {
@@ -149,6 +429,12 @@ mod desktop {
                     #[cfg(target_os = "macos")]
                     tray.set_icon_as_template(true);
                 }
+            }
+
+            #[cfg(unix)]
+            {
+                let status = self.current_status(trusted, secure, external_ime);
+                self.ipc_hub.update_and_broadcast(status);
             }
         }
 
@@ -170,18 +456,87 @@ mod desktop {
                 }
                 tap.set_secure_input(is_secure_input_enabled());
                 tap.set_external_ime(!is_keyboard_layout_active());
+                tap.replace_macros(enabled_macros(&self.snippets));
                 self.tap = Some(tap);
             }
         }
 
-        fn apply_config(&mut self) {
+        fn persist_engine_config(&mut self) {
+            if self.config_warning.is_some() {
+                return;
+            }
+            let cfg = self.cfg;
+            if let Err(err) = xone_config::update_default(|stored| {
+                stored.apply_engine_config(cfg);
+                Ok(())
+            }) {
+                self.config_warning = Some(err.to_string());
+            }
+        }
+
+        fn apply_config(&mut self, persist: bool) {
             if let Some(tap) = &self.tap {
                 tap.set_config(self.cfg);
+            }
+            if persist {
+                self.persist_engine_config();
             }
             let trusted = is_accessibility_trusted();
             let secure = is_secure_input_enabled();
             let external_ime = !is_keyboard_layout_active();
             self.sync_menu_and_icon(trusted, secure, external_ime);
+        }
+
+        fn reload_from_disk(&mut self) -> Result<AgentStatus, String> {
+            let status = xone_config::load_default().map_err(|e| e.to_string())?;
+            let warning = status.warning().map(str::to_string);
+            let loaded: AppConfig = status.config().clone();
+            let mut result = Ok(());
+
+            if let Some(ref w) = warning {
+                self.config_warning = Some(w.clone());
+                self.cfg = loaded.to_engine_config();
+                self.snippets = loaded.snippets;
+                result = Err(w.clone());
+            } else {
+                self.config_warning = None;
+                self.cfg = loaded.to_engine_config();
+                self.snippets = loaded.snippets;
+
+                if loaded.autostart != self.autostart {
+                    match set_autostart(loaded.autostart) {
+                        Ok(actual) => {
+                            self.autostart = actual;
+                            if actual != loaded.autostart {
+                                let _ = xone_config::update_default(|stored| {
+                                    stored.autostart = actual;
+                                    Ok(())
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            let actual = is_autostart_enabled();
+                            self.autostart = actual;
+                            let _ = xone_config::update_default(|stored| {
+                                stored.autostart = actual;
+                                Ok(())
+                            });
+                            result = Err(err);
+                        }
+                    }
+                }
+            }
+
+            if let Some(tap) = &self.tap {
+                tap.set_config(self.cfg);
+                tap.replace_macros(enabled_macros(&self.snippets));
+            }
+
+            let trusted = is_accessibility_trusted();
+            let secure = is_secure_input_enabled();
+            let external_ime = !is_keyboard_layout_active();
+            self.sync_menu_and_icon(trusted, secure, external_ime);
+            result.map(|()| self.current_status(trusted, secure, external_ime))
         }
 
         fn check_system_state(&mut self) {
@@ -244,21 +599,23 @@ mod desktop {
                     if id == self.ids.quit {
                         self.tap.take();
                         event_loop.exit();
+                    } else if id == self.ids.open_settings {
+                        open_settings_window();
                     } else if id == self.ids.toggle_enabled {
                         self.cfg.enabled = !self.cfg.enabled;
-                        self.apply_config();
+                        self.apply_config(true);
                     } else if id == self.ids.method_telex {
                         self.cfg.method = InputMethod::Telex;
-                        self.apply_config();
+                        self.apply_config(true);
                     } else if id == self.ids.method_vni {
                         self.cfg.method = InputMethod::Vni;
-                        self.apply_config();
+                        self.apply_config(true);
                     } else if id == self.ids.tone_modern {
                         self.cfg.tone_style = ToneStyle::Modern;
-                        self.apply_config();
+                        self.apply_config(true);
                     } else if id == self.ids.tone_trad {
                         self.cfg.tone_style = ToneStyle::Traditional;
-                        self.apply_config();
+                        self.apply_config(true);
                     } else if id == self.ids.permission {
                         if self.disabled_by_timeout {
                             self.disabled_by_timeout = false;
@@ -291,6 +648,7 @@ mod desktop {
                 AgentWakeup::Tap(notice) => match notice {
                     TapNotice::ToggledEnabled(enabled) => {
                         self.cfg.enabled = enabled;
+                        self.persist_engine_config();
                         self.sync_menu_and_icon(
                             is_accessibility_trusted(),
                             is_secure_input_enabled(),
@@ -307,6 +665,20 @@ mod desktop {
                         );
                     }
                 },
+                AgentWakeup::IpcReloadConfig(reply) => {
+                    let res = self.reload_from_disk();
+                    let _ = reply.send(res);
+                }
+                AgentWakeup::IpcSetEnabled { enabled, reply } => {
+                    self.cfg.enabled = enabled;
+                    self.apply_config(true);
+                    let status = self.current_status(
+                        is_accessibility_trusted(),
+                        is_secure_input_enabled(),
+                        !is_keyboard_layout_active(),
+                    );
+                    let _ = reply.send(Ok(status));
+                }
             }
         }
 
@@ -348,20 +720,48 @@ mod desktop {
             let _ = input_proxy.send_event(AgentWakeup::InputSourceChanged);
         }));
 
-        let cfg = EngineConfig::default();
+        let (app_cfg, config_warning) = match xone_config::load_default() {
+            Ok(status) => {
+                let w = status.warning().map(str::to_string);
+                (status.config().clone(), w)
+            }
+            Err(e) => (AppConfig::default(), Some(e.to_string())),
+        };
+        let cfg = app_cfg.to_engine_config();
+        let snippets = app_cfg.snippets.clone();
+        let autostart = app_cfg.autostart;
 
+        let item_settings = MenuItem::new("Cài đặt…", true, None);
         let item_enabled = CheckMenuItem::new("Bật tiếng Việt (⌃⇧)", true, cfg.enabled, None);
-        let item_telex = CheckMenuItem::new("Kiểu gõ: Telex", true, true, None);
-        let item_vni = CheckMenuItem::new("Kiểu gõ: VNI", true, false, None);
-        let item_modern = CheckMenuItem::new("Quy tắc dấu: Mới (hoà, thuý)", true, true, None);
-        let item_trad = CheckMenuItem::new("Quy tắc dấu: Cũ (hòa, thúy)", true, false, None);
+        let item_telex = CheckMenuItem::new(
+            "Kiểu gõ: Telex",
+            true,
+            cfg.method == InputMethod::Telex,
+            None,
+        );
+        let item_vni =
+            CheckMenuItem::new("Kiểu gõ: VNI", true, cfg.method == InputMethod::Vni, None);
+        let item_modern = CheckMenuItem::new(
+            "Quy tắc dấu: Mới (hoà, thuý)",
+            true,
+            cfg.tone_style == ToneStyle::Modern,
+            None,
+        );
+        let item_trad = CheckMenuItem::new(
+            "Quy tắc dấu: Cũ (hòa, thúy)",
+            true,
+            cfg.tone_style == ToneStyle::Traditional,
+            None,
+        );
         let item_permission = MenuItem::new("Quyền Accessibility: Đang kiểm tra...", true, None);
         let item_secure = MenuItem::new("Secure Input: Tắt", false, None);
         let item_input_source = MenuItem::new("Nguồn nhập: Bố cục bàn phím", false, None);
+        let item_config_warning = MenuItem::new("Cấu hình: Hợp lệ", false, None);
         let item_quit = MenuItem::new("Thoát XONE Type", true, None);
 
         let menu = Menu::new();
         let _ = menu.append(&item_enabled);
+        let _ = menu.append(&item_settings);
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_telex);
         let _ = menu.append(&item_vni);
@@ -372,10 +772,12 @@ mod desktop {
         let _ = menu.append(&item_permission);
         let _ = menu.append(&item_secure);
         let _ = menu.append(&item_input_source);
+        let _ = menu.append(&item_config_warning);
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_quit);
 
         let ids = AgentMenuIds {
+            open_settings: item_settings.id().clone(),
             toggle_enabled: item_enabled.id().clone(),
             method_telex: item_telex.id().clone(),
             method_vni: item_vni.id().clone(),
@@ -390,7 +792,11 @@ mod desktop {
         let secure = is_secure_input_enabled();
         let external_ime = !is_keyboard_layout_active();
         let initial_icon = build_tray_icon(if trusted && !secure && !external_ime {
-            TrayBadge::Vietnamese
+            if cfg.enabled {
+                TrayBadge::Vietnamese
+            } else {
+                TrayBadge::English
+            }
         } else {
             TrayBadge::Blocked
         })
@@ -408,8 +814,27 @@ mod desktop {
         }
         let tray = tray_builder.build().ok();
 
+        #[cfg(unix)]
+        let initial_status = AgentStatus {
+            enabled: cfg.enabled,
+            accessibility_trusted: trusted,
+            secure_input: secure,
+            external_ime,
+            disabled_by_timeout: false,
+            config_warning: config_warning.clone(),
+        };
+        #[cfg(unix)]
+        let ipc_hub = Arc::new(IpcHub::new(initial_status));
+        #[cfg(unix)]
+        let socket_cleanup_path = xone_ipc::default_socket_path()
+            .ok()
+            .and_then(|p| start_ipc_server(p, Arc::clone(&ipc_hub), proxy.clone()));
+
         let mut app = AgentApp {
             cfg,
+            snippets,
+            autostart,
+            config_warning,
             tap: None,
             tray,
             proxy,
@@ -422,11 +847,16 @@ mod desktop {
             item_permission,
             item_secure,
             item_input_source,
+            item_config_warning,
             last_app: String::new(),
             last_trusted: trusted,
             last_secure: secure,
             last_external_ime: external_ime,
             disabled_by_timeout: false,
+            #[cfg(unix)]
+            ipc_hub,
+            #[cfg(unix)]
+            socket_cleanup_path,
         };
 
         app.sync_menu_and_icon(trusted, secure, external_ime);

@@ -2,6 +2,8 @@
 //! Trên hệ điều hành khác ngoài macOS, crate chỉ cung cấp stub rỗng để CI biên dịch sạch.
 
 #[cfg(target_os = "macos")]
+pub mod autostart;
+#[cfg(target_os = "macos")]
 mod ffi;
 #[cfg(target_os = "macos")]
 pub mod focus;
@@ -41,6 +43,7 @@ pub mod stub {
         pub fn set_trusted(&self, _trusted: bool) {}
         pub fn set_config(&self, _cfg: EngineConfig) {}
         pub fn add_macro(&self, _trigger: &str, _expansion: &str) {}
+        pub fn replace_macros(&self, _items: Vec<(String, String)>) {}
         pub fn set_current_app(&self, _app_id: String) {}
         pub fn set_secure_input(&self, _active: bool) {}
         pub fn set_external_ime(&self, _active: bool) {}

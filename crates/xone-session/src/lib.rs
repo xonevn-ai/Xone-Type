@@ -108,6 +108,19 @@ impl Session {
         self.engine.macros_mut().insert(trigger, expansion);
     }
 
+    pub fn replace_macros<I, K, V>(&mut self, items: I)
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let table = self.engine.macros_mut();
+        table.clear();
+        for (trigger, expansion) in items {
+            table.insert(trigger, expansion);
+        }
+    }
+
     pub fn is_secure_input(&self) -> bool {
         self.secure_input
     }
@@ -548,5 +561,62 @@ mod tests {
             s.handle(SessionEvent::Char('a')),
             SessionAction::Replace { .. }
         ));
+    }
+
+    #[test]
+    fn replace_macros_adds_updates_disables_and_removes() {
+        let mut s = Session::new(EngineConfig::default());
+        let type_word = |sess: &mut Session, w: &str| -> String {
+            let mut out = String::new();
+            for ch in w.chars() {
+                match sess.handle(SessionEvent::Char(ch)) {
+                    SessionAction::PassThrough => out.push(ch),
+                    SessionAction::Replace {
+                        delete,
+                        insert,
+                        consume,
+                    } => {
+                        for _ in 0..delete {
+                            out.pop();
+                        }
+                        out.push_str(&insert);
+                        if !consume {
+                            out.push(ch);
+                        }
+                    }
+                    SessionAction::ToggledEnabled(_) => {}
+                }
+            }
+            match sess.handle(SessionEvent::Boundary(' ')) {
+                SessionAction::PassThrough => out.push(' '),
+                SessionAction::Replace {
+                    delete,
+                    insert,
+                    consume,
+                } => {
+                    for _ in 0..delete {
+                        out.pop();
+                    }
+                    out.push_str(&insert);
+                    if !consume {
+                        out.push(' ');
+                    }
+                }
+                SessionAction::ToggledEnabled(_) => {}
+            }
+            out
+        };
+
+        // Thêm
+        s.replace_macros([("xone", "XONE Media")]);
+        assert_eq!(type_word(&mut s, "xone"), "XONE Media ");
+
+        // Sửa
+        s.replace_macros([("xone", "XONE Type")]);
+        assert_eq!(type_word(&mut s, "xone"), "XONE Type ");
+
+        // Tắt / xoá
+        s.replace_macros(Vec::<(String, String)>::new());
+        assert_eq!(type_word(&mut s, "xone"), "xone ");
     }
 }

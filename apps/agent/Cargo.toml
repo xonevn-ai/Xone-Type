@@ -7,7 +7,10 @@ license.workspace = true
 description = "Tiến trình nền XONE Type (menu bar V/E và bộ gõ hệ thống)"
 
 [dependencies]
+serde_json = "1.0"
+xone-config = { path = "../../crates/xone-config" }
 xone-ime-core = { path = "../../crates/xone-ime-core" }
+xone-ipc = { path = "../../crates/xone-ipc" }
 xone-session = { path = "../../crates/xone-session" }
 xone-os-macos = { path = "../../crates/xone-os-macos" }
 

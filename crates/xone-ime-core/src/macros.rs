@@ -23,6 +23,10 @@ impl MacroTable {
         self.entries.remove(&trigger.to_lowercase())
     }
 
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     pub fn resolve(&self, word: &str) -> Option<&str> {
         self.entries.get(&word.to_lowercase()).map(String::as_str)
     }
