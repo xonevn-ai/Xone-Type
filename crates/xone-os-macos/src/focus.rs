@@ -36,6 +36,51 @@ unsafe fn msg_send_0(obj: *mut c_void, sel: *mut c_void) -> *mut c_void {
     f(obj, sel)
 }
 
+unsafe fn with_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
+    let pool_cls = objc_get_class(c"NSAutoreleasePool".as_ptr());
+    let pool = if pool_cls.is_null() {
+        std::ptr::null_mut()
+    } else {
+        let alloc = msg_send_0(pool_cls, sel_register_name(c"alloc".as_ptr()));
+        msg_send_0(alloc, sel_register_name(c"init".as_ptr()))
+    };
+    let out = f();
+    if !pool.is_null() {
+        let _ = msg_send_0(pool, sel_register_name(c"drain".as_ptr()));
+    }
+    out
+}
+
+unsafe fn msg_send_i32_to_ptr(cls: *mut c_void, sel: *mut c_void, val: i32) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> *mut c_void =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(cls, sel, val)
+}
+
+unsafe fn msg_send_usize_to_bool(obj: *mut c_void, sel: *mut c_void, val: usize) -> bool {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> bool =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(obj, sel, val)
+}
+
+unsafe fn msg_send_0_i32(obj: *mut c_void, sel: *mut c_void) -> i32 {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(obj, sel)
+}
+
+unsafe fn msg_send_0_usize(obj: *mut c_void, sel: *mut c_void) -> usize {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(obj, sel)
+}
+
+unsafe fn msg_send_0_bool(obj: *mut c_void, sel: *mut c_void) -> bool {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> bool =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(obj, sel)
+}
+
 unsafe fn msg_send_utf8(cls: *mut c_void, sel: *mut c_void, utf8: *const c_char) -> *mut c_void {
     let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> *mut c_void =
         std::mem::transmute(objc_msg_send_raw as *const c_void);
@@ -74,32 +119,146 @@ extern "C" fn on_app_activated(_self: *mut c_void, _cmd: *mut c_void, _notif: *m
 /// Lấy bundle ID của ứng dụng frontmost qua `NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier`.
 /// Chỉ gọi từ luồng chính, không gọi trong callback `CGEventTap`.
 pub fn frontmost_bundle_id() -> Option<String> {
+    frontmost_app().map(|(id, _)| id)
+}
+
+/// Lấy `(bundle_id, pid)` của ứng dụng đang hoạt động phía trước.
+/// Chỉ gọi ngoài callback `CGEventTap`.
+pub fn frontmost_app() -> Option<(String, i32)> {
     unsafe {
-        let cls = objc_get_class(c"NSWorkspace".as_ptr());
-        if cls.is_null() {
-            return None;
+        with_autorelease_pool(|| {
+            let cls = objc_get_class(c"NSWorkspace".as_ptr());
+            if cls.is_null() {
+                return None;
+            }
+            let workspace = msg_send_0(cls, sel_register_name(c"sharedWorkspace".as_ptr()));
+            if workspace.is_null() {
+                return None;
+            }
+            let app = msg_send_0(
+                workspace,
+                sel_register_name(c"frontmostApplication".as_ptr()),
+            );
+            if app.is_null() {
+                return None;
+            }
+            let pid = msg_send_0_i32(app, sel_register_name(c"processIdentifier".as_ptr()));
+            let ns_str = msg_send_0(app, sel_register_name(c"bundleIdentifier".as_ptr()));
+            if ns_str.is_null() || pid <= 0 {
+                return None;
+            }
+            let cstr_ptr =
+                msg_send_0(ns_str, sel_register_name(c"UTF8String".as_ptr())) as *const c_char;
+            if cstr_ptr.is_null() {
+                return None;
+            }
+            let id = CStr::from_ptr(cstr_ptr).to_str().ok()?.to_string();
+            Some((id, pid))
+        })
+    }
+}
+
+/// Tìm PID đang chạy của một bundle ID (ưu tiên instance đầu tiên chưa thoát).
+pub fn bundle_app_pid(bundle_id: &str) -> Option<i32> {
+    let c_bundle = std::ffi::CString::new(bundle_id).ok()?;
+    unsafe {
+        with_autorelease_pool(|| {
+            let ra_cls = objc_get_class(c"NSRunningApplication".as_ptr());
+            let ns_str_cls = objc_get_class(c"NSString".as_ptr());
+            if ra_cls.is_null() || ns_str_cls.is_null() {
+                return None;
+            }
+            let ns_bundle = msg_send_utf8(
+                ns_str_cls,
+                sel_register_name(c"stringWithUTF8String:".as_ptr()),
+                c_bundle.as_ptr(),
+            );
+            if ns_bundle.is_null() {
+                return None;
+            }
+            let list = msg_send_add_1(
+                ra_cls,
+                sel_register_name(c"runningApplicationsWithBundleIdentifier:".as_ptr()),
+                ns_bundle,
+            );
+            if list.is_null() {
+                return None;
+            }
+            let count = msg_send_0_usize(list, sel_register_name(c"count".as_ptr()));
+            if count == 0 {
+                return None;
+            }
+            let first =
+                msg_send_usize_to_ptr(list, sel_register_name(c"objectAtIndex:".as_ptr()), 0);
+            if first.is_null()
+                || msg_send_0_bool(first, sel_register_name(c"isTerminated".as_ptr()))
+            {
+                return None;
+            }
+            let pid = msg_send_0_i32(first, sel_register_name(c"processIdentifier".as_ptr()));
+            (pid > 0).then_some(pid)
+        })
+    }
+}
+
+unsafe fn msg_send_add_1(obj: *mut c_void, sel: *mut c_void, a1: *mut c_void) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(obj, sel, a1)
+}
+
+unsafe fn msg_send_usize_to_ptr(obj: *mut c_void, sel: *mut c_void, idx: usize) -> *mut c_void {
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void =
+        std::mem::transmute(objc_msg_send_raw as *const c_void);
+    f(obj, sel, idx)
+}
+
+/// Kiểm tra tiến trình theo PID còn sống (chưa kết thúc).
+pub fn is_process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    unsafe {
+        let ra_cls = objc_get_class(c"NSRunningApplication".as_ptr());
+        if ra_cls.is_null() {
+            return false;
         }
-        let workspace = msg_send_0(cls, sel_register_name(c"sharedWorkspace".as_ptr()));
-        if workspace.is_null() {
-            return None;
-        }
-        let app = msg_send_0(
-            workspace,
-            sel_register_name(c"frontmostApplication".as_ptr()),
+        let app = msg_send_i32_to_ptr(
+            ra_cls,
+            sel_register_name(c"runningApplicationWithProcessIdentifier:".as_ptr()),
+            pid,
         );
         if app.is_null() {
-            return None;
+            return false;
         }
-        let ns_str = msg_send_0(app, sel_register_name(c"bundleIdentifier".as_ptr()));
-        if ns_str.is_null() {
-            return None;
+        !msg_send_0_bool(app, sel_register_name(c"isTerminated".as_ptr()))
+    }
+}
+
+/// Kích hoạt (trả tiêu điểm) cho ứng dụng theo PID.
+pub fn activate_app_pid(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    unsafe {
+        let ra_cls = objc_get_class(c"NSRunningApplication".as_ptr());
+        if ra_cls.is_null() {
+            return false;
         }
-        let cstr_ptr =
-            msg_send_0(ns_str, sel_register_name(c"UTF8String".as_ptr())) as *const c_char;
-        if cstr_ptr.is_null() {
-            return None;
+        let app = msg_send_i32_to_ptr(
+            ra_cls,
+            sel_register_name(c"runningApplicationWithProcessIdentifier:".as_ptr()),
+            pid,
+        );
+        if app.is_null() || msg_send_0_bool(app, sel_register_name(c"isTerminated".as_ptr())) {
+            return false;
         }
-        CStr::from_ptr(cstr_ptr).to_str().ok().map(str::to_string)
+        // NSApplicationActivateIgnoringOtherApps = 1 << 1
+        msg_send_usize_to_bool(
+            app,
+            sel_register_name(c"activateWithOptions:".as_ptr()),
+            1 << 1,
+        )
     }
 }
 

@@ -71,6 +71,40 @@ pub use stub::{MacOsTap, TapNotice};
 #[cfg(target_os = "macos")]
 pub use apps::{fallback_app_name, resolve_app_info};
 
+#[cfg(target_os = "macos")]
+pub use focus::{activate_app_pid, bundle_app_pid, frontmost_app, is_process_alive};
+
+#[cfg(target_os = "macos")]
+pub use inject::{post_unicode_session, DEFAULT_UNICODE_KEYCODE};
+
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_UNICODE_KEYCODE: u16 = 0x0A;
+
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_app() -> Option<(String, i32)> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn bundle_app_pid(_bundle_id: &str) -> Option<i32> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_process_alive(_pid: i32) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn activate_app_pid(_pid: i32) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn post_unicode_session(_unicode_vk: u16, _insert: &str) -> bool {
+    false
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn fallback_app_name(bundle_id: &str) -> String {
     let trimmed = bundle_id.trim();

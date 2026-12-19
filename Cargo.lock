@@ -2743,6 +2743,7 @@ dependencies = [
  "xone-ipc",
  "xone-os-macos",
  "xone-session",
+ "xone-symbols",
 ]
 
 [[package]]
@@ -2762,6 +2763,7 @@ dependencies = [
  "proptest",
  "serde",
  "unicode-normalization",
+ "xone-symbols",
  "zeroize",
 ]
 
@@ -2792,6 +2794,10 @@ dependencies = [
  "xone-ime-core",
  "zeroize",
 ]
+
+[[package]]
+name = "xone-symbols"
+version = "0.1.0"
 
 [[package]]
 name = "zerocopy"

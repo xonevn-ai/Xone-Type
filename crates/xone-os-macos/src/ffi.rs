@@ -84,6 +84,8 @@ extern "C" {
     pub fn cg_event_tap_enable(tap: CfMachPortRef, enable: bool);
     #[link_name = "CGEventTapPostEvent"]
     pub fn cg_event_tap_post_event(proxy: CgEventTapProxy, event: CgEventRef);
+    #[link_name = "CGEventPost"]
+    pub fn cg_event_post(tap: u32, event: CgEventRef);
 
     #[link_name = "CGEventCreateKeyboardEvent"]
     pub fn cg_event_create_keyboard_event(

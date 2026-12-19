@@ -8,6 +8,7 @@ use crate::ffi::{
     K_CG_EVENT_FLAG_MASK_CONTROL, K_CG_EVENT_FLAG_MASK_SHIFT, K_CG_KEYBOARD_EVENT_KEYCODE,
 };
 
+const VK_E: i64 = 0x0E;
 const VK_RETURN: i64 = 0x24;
 const VK_TAB: i64 = 0x30;
 const VK_DELETE: i64 = 0x33; // Backspace
@@ -44,6 +45,15 @@ pub fn classify_unicode_char(ch: char) -> SessionEvent {
     }
 }
 
+/// Chuyển tổ hợp phím có bổ trợ thành `ComboKey` hoặc `ShortcutModifiers`.
+pub fn classify_modifier_combo(mods: Modifiers, keycode: i64) -> SessionEvent {
+    if mods.ctrl && !mods.cmd && (mods.alt || mods.shift) && keycode == VK_E {
+        SessionEvent::ComboKey { mods, key: 'e' }
+    } else {
+        SessionEvent::ShortcutModifiers
+    }
+}
+
 /// Chuyển `CGEventRef` (`keyDown`) thành `SessionEvent` bằng `CGEventKeyboardGetUnicodeString`.
 ///
 /// # Safety
@@ -52,11 +62,11 @@ pub unsafe fn key_down_to_session_event(event: CgEventRef) -> Option<SessionEven
     let flags = cg_event_get_flags(event);
     let mods = flags_to_modifiers(flags);
 
+    let keycode = cg_event_get_integer_value_field(event, K_CG_KEYBOARD_EVENT_KEYCODE);
     if mods.cmd || mods.ctrl || mods.alt {
-        return Some(SessionEvent::ShortcutModifiers);
+        return Some(classify_modifier_combo(mods, keycode));
     }
 
-    let keycode = cg_event_get_integer_value_field(event, K_CG_KEYBOARD_EVENT_KEYCODE);
     match keycode {
         VK_DELETE => return Some(SessionEvent::Backspace),
         VK_ESCAPE => return Some(SessionEvent::Escape),
@@ -105,6 +115,23 @@ mod tests {
         assert!(matches!(
             classify_unicode_char(' '),
             SessionEvent::Boundary(' ')
+        ));
+    }
+
+    #[test]
+    fn ctrl_alt_e_and_ctrl_shift_e_map_to_combo_key() {
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            classify_modifier_combo(ctrl_alt, VK_E),
+            SessionEvent::ComboKey { key: 'e', .. }
+        ));
+        assert!(matches!(
+            classify_modifier_combo(ctrl_alt, 0x00),
+            SessionEvent::ShortcutModifiers
         ));
     }
 }

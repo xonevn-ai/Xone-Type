@@ -5,9 +5,10 @@ use zeroize::Zeroizing;
 
 use crate::ffi::{
     cf_release, cg_event_create_keyboard_event, cg_event_get_integer_value_field,
-    cg_event_keyboard_set_unicode_string, cg_event_set_flags, cg_event_set_integer_value_field,
-    cg_event_tap_post_event, CgEventRef, CgEventSourceRef, CgEventTapProxy,
-    K_CG_EVENT_SOURCE_USER_DATA, K_CG_KEYBOARD_EVENT_AUTOREPEAT,
+    cg_event_keyboard_set_unicode_string, cg_event_post, cg_event_set_flags,
+    cg_event_set_integer_value_field, cg_event_source_create, cg_event_tap_post_event, CgEventRef,
+    CgEventSourceRef, CgEventTapProxy, K_CG_EVENT_SOURCE_STATE_PRIVATE,
+    K_CG_EVENT_SOURCE_USER_DATA, K_CG_KEYBOARD_EVENT_AUTOREPEAT, K_CG_SESSION_EVENT_TAP,
 };
 
 pub const XONE_EVENT_TAG: i64 = 0x584F_4E45_5459_5045;
@@ -150,6 +151,43 @@ pub unsafe fn post_replace(
             }
         }
     }
+}
+
+/// Chèn chuỗi Unicode trực tiếp vào session event tap (dùng cho bảng chọn emoji ngoài callback).
+pub fn post_unicode_session(unicode_vk: u16, insert: &str) -> bool {
+    if insert.is_empty() {
+        return true;
+    }
+    unsafe {
+        let source = cg_event_source_create(K_CG_EVENT_SOURCE_STATE_PRIVATE);
+        if source.is_null() {
+            return false;
+        }
+        let utf16: Zeroizing<Vec<u16>> = Zeroizing::new(insert.encode_utf16().collect());
+        for chunk in split_utf16_chunks(&utf16) {
+            let down = cg_event_create_keyboard_event(source, unicode_vk, true);
+            if !down.is_null() {
+                cg_event_set_flags(down, 0);
+                cg_event_set_integer_value_field(down, K_CG_KEYBOARD_EVENT_AUTOREPEAT, 0);
+                cg_event_set_integer_value_field(down, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
+                cg_event_keyboard_set_unicode_string(down, chunk.len(), chunk.as_ptr());
+                cg_event_post(K_CG_SESSION_EVENT_TAP, down);
+                cf_release(down);
+            }
+
+            let up = cg_event_create_keyboard_event(source, unicode_vk, false);
+            if !up.is_null() {
+                cg_event_set_flags(up, 0);
+                cg_event_set_integer_value_field(up, K_CG_KEYBOARD_EVENT_AUTOREPEAT, 0);
+                cg_event_set_integer_value_field(up, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
+                cg_event_keyboard_set_unicode_string(up, chunk.len(), chunk.as_ptr());
+                cg_event_post(K_CG_SESSION_EVENT_TAP, up);
+                cf_release(up);
+            }
+        }
+        cf_release(source);
+    }
+    true
 }
 
 unsafe fn post_key_tap(proxy: CgEventTapProxy, source: CgEventSourceRef, keycode: u16) {

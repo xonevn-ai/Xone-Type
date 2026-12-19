@@ -31,14 +31,17 @@ mod desktop {
     use winit::event::WindowEvent;
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
     use xone_config::{
-        AppConfig, AppStateConfig, SnippetConfig, ToggleShortcut as ConfigToggleShortcut,
-        WordExceptionConfig,
+        AppConfig, AppStateConfig, PickerShortcut as ConfigPickerShortcut, SnippetConfig,
+        ToggleShortcut as ConfigToggleShortcut, WordExceptionConfig,
     };
     use xone_ime_core::{EngineConfig, InputMethod, ToneStyle, Winner};
     use xone_ipc::AgentStatus;
     #[cfg(unix)]
     use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
-    use xone_session::{is_own_app, SessionOptions, ToggleShortcut as SessionToggleShortcut};
+    use xone_session::{
+        is_own_app, PickerShortcut as SessionPickerShortcut, SessionOptions,
+        ToggleShortcut as SessionToggleShortcut,
+    };
 
     #[cfg(target_os = "macos")]
     use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
@@ -46,7 +49,11 @@ mod desktop {
     #[cfg(target_os = "macos")]
     use xone_os_macos::{
         autostart::{autostart_pending_approval, autostart_state, set_autostart},
-        focus::{frontmost_bundle_id, register_app_activation_observer},
+        focus::{
+            activate_app_pid, bundle_app_pid, frontmost_app, is_process_alive,
+            register_app_activation_observer,
+        },
+        inject::{post_unicode_session, DEFAULT_UNICODE_KEYCODE},
         input_source::{
             is_keyboard_layout_active, open_keyboard_settings, register_input_source_observer,
         },
@@ -71,8 +78,20 @@ mod desktop {
         false
     }
     #[cfg(not(target_os = "macos"))]
-    fn frontmost_bundle_id() -> Option<String> {
+    fn frontmost_app() -> Option<(String, i32)> {
         None
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn bundle_app_pid(_bundle_id: &str) -> Option<i32> {
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn is_process_alive(_pid: i32) -> bool {
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn activate_app_pid(_pid: i32) -> bool {
+        false
     }
     #[cfg(not(target_os = "macos"))]
     fn register_app_activation_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
@@ -111,10 +130,22 @@ mod desktop {
             reply: mpsc::Sender<Result<AgentStatus, String>>,
         },
         IpcSetRawEntry(bool),
+        IpcSetTrypadActive(bool),
+        IpcOpenPicker {
+            from_trypad: bool,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        IpcInsertSymbol {
+            symbol_id: String,
+            skin_tone: u8,
+            reply: mpsc::Sender<Result<(), String>>,
+        },
+        IpcDismissPicker,
     }
 
     struct AgentMenuIds {
         open_settings: MenuId,
+        open_picker: MenuId,
         toggle_enabled: MenuId,
         method_telex: MenuId,
         method_vni: MenuId,
@@ -160,8 +191,13 @@ mod desktop {
                 v: IPC_VERSION,
                 status: next,
             };
+            self.broadcast(&msg);
+        }
+
+        fn broadcast(&self, msg: &IpcMessage) -> bool {
             let mut subs = self.subscribers.lock().unwrap_or_else(|p| p.into_inner());
-            subs.retain_mut(|stream| xone_ipc::write_json_line(stream, &msg).is_ok());
+            subs.retain_mut(|stream| xone_ipc::write_json_line(stream, msg).is_ok());
+            !subs.is_empty()
         }
 
         fn current_status(&self) -> AgentStatus {
@@ -327,10 +363,82 @@ mod desktop {
                         }
                     }
                 }
-                IpcRequest::SetTrypadActive { .. }
-                | IpcRequest::OpenPicker { .. }
-                | IpcRequest::InsertSymbol { .. }
-                | IpcRequest::DismissPicker { .. } => IpcMessage::Ok { v: IPC_VERSION },
+                IpcRequest::SetTrypadActive { active, .. } => {
+                    if proxy
+                        .send_event(AgentWakeup::IpcSetTrypadActive(active))
+                        .is_err()
+                    {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        IpcMessage::Ok { v: IPC_VERSION }
+                    }
+                }
+                IpcRequest::OpenPicker { from_trypad, .. } => {
+                    let (tx, rx) = mpsc::channel();
+                    if proxy
+                        .send_event(AgentWakeup::IpcOpenPicker {
+                            from_trypad,
+                            reply: tx,
+                        })
+                        .is_err()
+                    {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        match rx.recv_timeout(Duration::from_secs(2)) {
+                            Ok(Ok(())) => IpcMessage::Ok { v: IPC_VERSION },
+                            Ok(Err(message)) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message,
+                            },
+                            Err(_) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message: "Quá thời gian chờ mở bảng biểu tượng".into(),
+                            },
+                        }
+                    }
+                }
+                IpcRequest::InsertSymbol {
+                    symbol_id,
+                    skin_tone,
+                    ..
+                } => {
+                    let (tx, rx) = mpsc::channel();
+                    if proxy
+                        .send_event(AgentWakeup::IpcInsertSymbol {
+                            symbol_id,
+                            skin_tone,
+                            reply: tx,
+                        })
+                        .is_err()
+                    {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        match rx.recv_timeout(Duration::from_secs(2)) {
+                            Ok(Ok(())) => IpcMessage::Ok { v: IPC_VERSION },
+                            Ok(Err(message)) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message,
+                            },
+                            Err(_) => IpcMessage::Error {
+                                v: IPC_VERSION,
+                                message: "Quá thời gian chờ chèn biểu tượng".into(),
+                            },
+                        }
+                    }
+                }
+                IpcRequest::DismissPicker { .. } => {
+                    let _ = proxy.send_event(AgentWakeup::IpcDismissPicker);
+                    IpcMessage::Ok { v: IPC_VERSION }
+                }
             };
 
             if xone_ipc::write_json_line(&mut writer, &resp).is_err() {
@@ -365,6 +473,7 @@ mod desktop {
 
     fn to_session_options(
         toggle_shortcut: ConfigToggleShortcut,
+        picker_shortcut: ConfigPickerShortcut,
         esc_restore: bool,
         remember_app_state: bool,
     ) -> SessionOptions {
@@ -373,11 +482,40 @@ mod desktop {
             ConfigToggleShortcut::DoubleShift => SessionToggleShortcut::DoubleShift,
             ConfigToggleShortcut::Disabled => SessionToggleShortcut::Disabled,
         };
+        let psc = match picker_shortcut {
+            ConfigPickerShortcut::CtrlAltE => SessionPickerShortcut::CtrlAltE,
+            ConfigPickerShortcut::CtrlShiftE => SessionPickerShortcut::CtrlShiftE,
+            ConfigPickerShortcut::Disabled => SessionPickerShortcut::Disabled,
+        };
         SessionOptions {
             toggle_shortcut: sc,
+            picker_shortcut: psc,
             esc_restore,
             remember_app_state,
-            ..Default::default()
+        }
+    }
+
+    fn spawn_picker_process() {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(macos_dir) = exe.parent() {
+                    let helper_bin = macos_dir
+                        .join("../Helpers/XONE Type Settings.app/Contents/MacOS/xone-settings");
+                    if helper_bin.exists() {
+                        let _ = Command::new(helper_bin).arg("--picker").spawn();
+                        return;
+                    }
+                    let sibling_bin = macos_dir.join("xone-settings");
+                    if sibling_bin.exists() {
+                        let _ = Command::new(sibling_bin).arg("--picker").spawn();
+                        return;
+                    }
+                }
+            }
+            let _ = Command::new("open")
+                .args(["-b", "vn.xone.type.settings", "--args", "--picker"])
+                .spawn();
         }
     }
 
@@ -410,10 +548,12 @@ mod desktop {
         /// Chế độ chung, được lưu vào `enabled` và dùng cho ứng dụng chưa ghi nhớ.
         base_enabled: bool,
         raw_entry: bool,
+        trypad_active: bool,
         snippets: Vec<SnippetConfig>,
         word_exceptions: Vec<WordExceptionConfig>,
         app_states: Vec<AppStateConfig>,
         toggle_shortcut: ConfigToggleShortcut,
+        picker_shortcut: ConfigPickerShortcut,
         esc_restore: bool,
         remember_app_state: bool,
         autostart: bool,
@@ -424,6 +564,7 @@ mod desktop {
         proxy: EventLoopProxy<AgentWakeup>,
         ids: AgentMenuIds,
         item_enabled: CheckMenuItem,
+        item_emoji_picker: MenuItem,
         item_telex: CheckMenuItem,
         item_vni: CheckMenuItem,
         item_modern: CheckMenuItem,
@@ -433,6 +574,8 @@ mod desktop {
         item_input_source: MenuItem,
         item_config_warning: MenuItem,
         last_app: String,
+        last_external_target: Option<(String, i32)>,
+        picker_target: Option<(String, i32)>,
         last_trusted: bool,
         last_secure: bool,
         last_external_ime: bool,
@@ -470,6 +613,8 @@ mod desktop {
             self.item_enabled
                 .set_text(super::enabled_menu_label(self.toggle_shortcut));
             self.item_enabled.set_checked(self.cfg.enabled);
+            self.item_emoji_picker
+                .set_text(super::picker_menu_label(self.picker_shortcut));
             self.item_telex
                 .set_checked(self.cfg.method == InputMethod::Telex);
             self.item_vni
@@ -541,6 +686,7 @@ mod desktop {
             if let Ok(tap) = tap_res {
                 tap.set_session_options(to_session_options(
                     self.toggle_shortcut,
+                    self.picker_shortcut,
                     self.esc_restore,
                     self.remember_app_state,
                 ));
@@ -548,8 +694,11 @@ mod desktop {
                 tap.replace_word_overrides(enabled_exceptions(&self.word_exceptions));
                 tap.replace_app_states(app_states_map(&self.app_states), self.base_enabled);
                 tap.set_raw_entry(self.raw_entry);
-                if let Some(app_id) = frontmost_bundle_id() {
+                if let Some((app_id, pid)) = frontmost_app() {
                     self.last_app = app_id.clone();
+                    if !is_own_app(&app_id) {
+                        self.last_external_target = Some((app_id.clone(), pid));
+                    }
                     if let Some(new_enabled) = tap.set_current_app(app_id) {
                         self.cfg.enabled = new_enabled;
                     }
@@ -648,6 +797,7 @@ mod desktop {
                 self.word_exceptions = loaded.word_exceptions;
                 self.app_states = loaded.app_states;
                 self.toggle_shortcut = loaded.toggle_shortcut;
+                self.picker_shortcut = loaded.picker_shortcut;
                 self.esc_restore = loaded.esc_restore;
                 self.remember_app_state = loaded.remember_app_state;
                 result = Err(w.clone());
@@ -658,6 +808,7 @@ mod desktop {
                 self.word_exceptions = loaded.word_exceptions;
                 self.app_states = loaded.app_states;
                 self.toggle_shortcut = loaded.toggle_shortcut;
+                self.picker_shortcut = loaded.picker_shortcut;
                 self.esc_restore = loaded.esc_restore;
                 self.remember_app_state = loaded.remember_app_state;
 
@@ -684,6 +835,7 @@ mod desktop {
                 tap.set_config(self.cfg);
                 tap.set_session_options(to_session_options(
                     self.toggle_shortcut,
+                    self.picker_shortcut,
                     self.esc_restore,
                     self.remember_app_state,
                 ));
@@ -742,6 +894,45 @@ mod desktop {
                 self.sync_menu_and_icon(trusted, secure, external_ime);
             }
         }
+
+        fn resolve_picker_target(&self, from_trypad: bool) -> Option<(String, i32)> {
+            if from_trypad {
+                if let Some(pid) = bundle_app_pid("vn.xone.type.settings") {
+                    return Some(("vn.xone.type.settings".to_string(), pid));
+                }
+            }
+            if let Some((id, pid)) = frontmost_app() {
+                if !is_own_app(&id) {
+                    return Some((id, pid));
+                }
+                if id == "vn.xone.type.settings" && self.trypad_active {
+                    return Some((id, pid));
+                }
+            }
+            self.last_external_target
+                .clone()
+                .filter(|(_, pid)| is_process_alive(*pid))
+        }
+
+        fn open_emoji_picker(&mut self, from_trypad: bool) {
+            self.picker_target = self.resolve_picker_target(from_trypad);
+            let has_target = self.picker_target.is_some();
+            #[cfg(unix)]
+            {
+                let sent = self.ipc_hub.broadcast(&IpcMessage::OpenPicker {
+                    v: IPC_VERSION,
+                    has_target,
+                });
+                if !sent {
+                    spawn_picker_process();
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = has_target;
+                spawn_picker_process();
+            }
+        }
     }
 
     impl ApplicationHandler<AgentWakeup> for AgentApp {
@@ -767,6 +958,8 @@ mod desktop {
                         event_loop.exit();
                     } else if id == self.ids.open_settings {
                         open_settings_window();
+                    } else if id == self.ids.open_picker {
+                        self.open_emoji_picker(false);
                     } else if id == self.ids.toggle_enabled {
                         self.cfg.enabled = !self.cfg.enabled;
                         self.record_current_app_toggle(self.cfg.enabled);
@@ -802,10 +995,13 @@ mod desktop {
                 AgentWakeup::FocusChanged => {
                     self.sync_autostart_from_system();
                     let mut toggled = None;
-                    if let Some(tap) = &self.tap {
-                        if let Some(app_id) = frontmost_bundle_id() {
-                            if app_id != self.last_app {
-                                self.last_app = app_id.clone();
+                    if let Some((app_id, pid)) = frontmost_app() {
+                        if !is_own_app(&app_id) {
+                            self.last_external_target = Some((app_id.clone(), pid));
+                        }
+                        if app_id != self.last_app {
+                            self.last_app = app_id.clone();
+                            if let Some(tap) = &self.tap {
                                 toggled = tap.set_current_app(app_id);
                             }
                         }
@@ -842,7 +1038,9 @@ mod desktop {
                             !is_keyboard_layout_active(),
                         );
                     }
-                    TapNotice::OpenEmojiPicker => {}
+                    TapNotice::OpenEmojiPicker => {
+                        self.open_emoji_picker(false);
+                    }
                 },
                 AgentWakeup::IpcReloadConfig(reply) => {
                     let res = self.reload_from_disk();
@@ -852,6 +1050,92 @@ mod desktop {
                     self.raw_entry = active;
                     if let Some(tap) = &self.tap {
                         tap.set_raw_entry(active);
+                    }
+                }
+                AgentWakeup::IpcSetTrypadActive(active) => {
+                    self.trypad_active = active;
+                }
+                AgentWakeup::IpcOpenPicker { from_trypad, reply } => {
+                    self.open_emoji_picker(from_trypad);
+                    let _ = reply.send(Ok(()));
+                }
+                AgentWakeup::IpcInsertSymbol {
+                    symbol_id,
+                    skin_tone,
+                    reply,
+                } => {
+                    let Some(glyph) = xone_symbols::resolve_for_insert(&symbol_id, skin_tone)
+                    else {
+                        let _ = reply.send(Err(
+                            "Mã biểu tượng không nằm trong danh mục hợp lệ.".to_string()
+                        ));
+                        return;
+                    };
+                    let Some((_, target_pid)) = self.picker_target.clone() else {
+                        let _ =
+                            reply
+                                .send(Err("Chưa xác định được ứng dụng đích để chèn biểu tượng."
+                                    .to_string()));
+                        return;
+                    };
+                    #[cfg(unix)]
+                    {
+                        thread::spawn(move || {
+                            if !is_process_alive(target_pid) {
+                                let _ = reply.send(Err(
+                                    "Ứng dụng đích đã đóng hoặc không còn nhận nhập liệu."
+                                        .to_string(),
+                                ));
+                                return;
+                            }
+                            if !activate_app_pid(target_pid) {
+                                let _ = reply.send(Err(
+                                    "Không thể trả tiêu điểm về ứng dụng đích.".to_string(),
+                                ));
+                                return;
+                            }
+                            for _ in 0..20 {
+                                if frontmost_app().is_some_and(|(_, pid)| pid == target_pid) {
+                                    break;
+                                }
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                            if !is_accessibility_trusted() {
+                                let _ = reply
+                                    .send(Err("Chưa có quyền Accessibility để chèn biểu tượng."
+                                        .to_string()));
+                                return;
+                            }
+                            if is_secure_input_enabled() {
+                                let _ = reply.send(Err(
+                                    "Đang ở ô nhập liệu bảo mật (Secure Input), không thể chèn."
+                                        .to_string(),
+                                ));
+                                return;
+                            }
+                            if post_unicode_session(DEFAULT_UNICODE_KEYCODE, glyph) {
+                                let _ = reply.send(Ok(()));
+                            } else {
+                                let _ = reply
+                                    .send(Err("Không thể gửi sự kiện bàn phím tới ứng dụng đích."
+                                        .to_string()));
+                            }
+                        });
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = (glyph, target_pid);
+                        let _ =
+                            reply
+                                .send(Err("Chèn biểu tượng qua bảng mới hỗ trợ macOS ở mốc này."
+                                    .to_string()));
+                    }
+                }
+                AgentWakeup::IpcDismissPicker => {
+                    if let Some((_, pid)) = self.picker_target {
+                        if is_process_alive(pid) {
+                            let _ = activate_app_pid(pid);
+                        }
                     }
                 }
                 AgentWakeup::IpcSetEnabled { enabled, reply } => {
@@ -929,11 +1213,14 @@ mod desktop {
         let word_exceptions = app_cfg.word_exceptions.clone();
         let app_states = app_cfg.app_states.clone();
         let toggle_shortcut = app_cfg.toggle_shortcut;
+        let picker_shortcut = app_cfg.picker_shortcut;
         let esc_restore = app_cfg.esc_restore;
         let remember_app_state = app_cfg.remember_app_state;
         let autostart = app_cfg.autostart;
 
         let item_settings = MenuItem::new("Cài đặt…", true, None);
+        let item_emoji_picker =
+            MenuItem::new(super::picker_menu_label(picker_shortcut), true, None);
         let item_enabled = CheckMenuItem::new(
             super::enabled_menu_label(toggle_shortcut),
             true,
@@ -968,6 +1255,7 @@ mod desktop {
 
         let menu = Menu::new();
         let _ = menu.append(&item_enabled);
+        let _ = menu.append(&item_emoji_picker);
         let _ = menu.append(&item_settings);
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&item_telex);
@@ -985,6 +1273,7 @@ mod desktop {
 
         let ids = AgentMenuIds {
             open_settings: item_settings.id().clone(),
+            open_picker: item_emoji_picker.id().clone(),
             toggle_enabled: item_enabled.id().clone(),
             method_telex: item_telex.id().clone(),
             method_vni: item_vni.id().clone(),
@@ -1043,10 +1332,12 @@ mod desktop {
             cfg,
             base_enabled: cfg.enabled,
             raw_entry: false,
+            trypad_active: false,
             snippets,
             word_exceptions,
             app_states,
             toggle_shortcut,
+            picker_shortcut,
             esc_restore,
             remember_app_state,
             autostart,
@@ -1057,6 +1348,7 @@ mod desktop {
             proxy,
             ids,
             item_enabled,
+            item_emoji_picker,
             item_telex,
             item_vni,
             item_modern,
@@ -1066,6 +1358,8 @@ mod desktop {
             item_input_source,
             item_config_warning,
             last_app: String::new(),
+            last_external_target: frontmost_app().filter(|(id, _)| !is_own_app(id)),
+            picker_target: None,
             last_trusted: trusted,
             last_secure: secure,
             last_external_ime: external_ime,
@@ -1090,6 +1384,15 @@ fn enabled_menu_label(shortcut: xone_config::ToggleShortcut) -> &'static str {
         xone_config::ToggleShortcut::CtrlShift => "Bật tiếng Việt (⌃⇧)",
         xone_config::ToggleShortcut::DoubleShift => "Bật tiếng Việt (Nhấn đúp ⇧)",
         xone_config::ToggleShortcut::Disabled => "Bật tiếng Việt",
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn picker_menu_label(shortcut: xone_config::PickerShortcut) -> &'static str {
+    match shortcut {
+        xone_config::PickerShortcut::CtrlAltE => "Bảng emoji & ký hiệu… (⌃⌥E)",
+        xone_config::PickerShortcut::CtrlShiftE => "Bảng emoji & ký hiệu… (⌃⇧E)",
+        xone_config::PickerShortcut::Disabled => "Bảng emoji & ký hiệu…",
     }
 }
 
@@ -1255,6 +1558,18 @@ mod tests {
         assert_eq!(
             enabled_menu_label(xone_config::ToggleShortcut::Disabled),
             "Bật tiếng Việt"
+        );
+        assert_eq!(
+            picker_menu_label(xone_config::PickerShortcut::CtrlAltE),
+            "Bảng emoji & ký hiệu… (⌃⌥E)"
+        );
+        assert_eq!(
+            picker_menu_label(xone_config::PickerShortcut::CtrlShiftE),
+            "Bảng emoji & ký hiệu… (⌃⇧E)"
+        );
+        assert_eq!(
+            picker_menu_label(xone_config::PickerShortcut::Disabled),
+            "Bảng emoji & ký hiệu…"
         );
     }
 

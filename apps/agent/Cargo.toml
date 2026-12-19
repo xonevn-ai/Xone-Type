@@ -13,6 +13,7 @@ xone-ime-core = { path = "../../crates/xone-ime-core" }
 xone-ipc = { path = "../../crates/xone-ipc" }
 xone-session = { path = "../../crates/xone-session" }
 xone-os-macos = { path = "../../crates/xone-os-macos" }
+xone-symbols = { path = "../../crates/xone-symbols" }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = "0.19"
