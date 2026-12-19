@@ -2739,6 +2739,7 @@ version = "0.1.0"
 dependencies = [
  "xone-ime-core",
  "xone-session",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,10 +1,13 @@
-//! Chèn phím xoá và chuỗi Unicode qua `CGEventTapPostEvent` với dấu riêng `kCGEventSourceUserData`.
+//! Chèn phím xoá và chuỗi Unicode qua `CGEventTapPostEvent` với dấu riêng `kCGEventSourceUserData`
+//! và cờ bổ trợ đặt bằng 0.
 
 use std::ptr::null_mut;
 
+use zeroize::Zeroizing;
+
 use crate::ffi::{
     cf_release, cg_event_create_keyboard_event, cg_event_get_integer_value_field,
-    cg_event_keyboard_set_unicode_string, cg_event_set_integer_value_field,
+    cg_event_keyboard_set_unicode_string, cg_event_set_flags, cg_event_set_integer_value_field,
     cg_event_tap_post_event, CgEventRef, CgEventTapProxy, K_CG_EVENT_SOURCE_USER_DATA,
 };
 
@@ -39,6 +42,7 @@ pub fn split_utf16_chunks(utf16: &[u16]) -> Vec<&[u16]> {
 }
 
 /// Gửi `delete` phím Backspace rồi chèn chuỗi `insert` qua `CGEventTapPostEvent(proxy, ...)`.
+/// Mọi sự kiện tự chèn đều đặt cờ bổ trợ bằng 0 để không thừa hưởng Shift/phím đang giữ.
 ///
 /// # Safety
 /// `proxy` phải là `CGEventTapProxy` hợp lệ từ callback `CGEventTap`.
@@ -51,10 +55,11 @@ pub unsafe fn post_replace(proxy: CgEventTapProxy, delete: u8, insert: &str) {
         return;
     }
 
-    let utf16: Vec<u16> = insert.encode_utf16().collect();
+    let utf16: Zeroizing<Vec<u16>> = Zeroizing::new(insert.encode_utf16().collect());
     for chunk in split_utf16_chunks(&utf16) {
         let down = cg_event_create_keyboard_event(null_mut(), 0, true);
         if !down.is_null() {
+            cg_event_set_flags(down, 0);
             cg_event_set_integer_value_field(down, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
             cg_event_keyboard_set_unicode_string(down, chunk.len(), chunk.as_ptr());
             cg_event_tap_post_event(proxy, down);
@@ -63,6 +68,7 @@ pub unsafe fn post_replace(proxy: CgEventTapProxy, delete: u8, insert: &str) {
 
         let up = cg_event_create_keyboard_event(null_mut(), 0, false);
         if !up.is_null() {
+            cg_event_set_flags(up, 0);
             cg_event_set_integer_value_field(up, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
             cg_event_tap_post_event(proxy, up);
             cf_release(up);
@@ -73,12 +79,14 @@ pub unsafe fn post_replace(proxy: CgEventTapProxy, delete: u8, insert: &str) {
 unsafe fn post_key_tap(proxy: CgEventTapProxy, keycode: u16) {
     let down = cg_event_create_keyboard_event(null_mut(), keycode, true);
     if !down.is_null() {
+        cg_event_set_flags(down, 0);
         cg_event_set_integer_value_field(down, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
         cg_event_tap_post_event(proxy, down);
         cf_release(down);
     }
     let up = cg_event_create_keyboard_event(null_mut(), keycode, false);
     if !up.is_null() {
+        cg_event_set_flags(up, 0);
         cg_event_set_integer_value_field(up, K_CG_EVENT_SOURCE_USER_DATA, XONE_EVENT_TAG);
         cg_event_tap_post_event(proxy, up);
         cf_release(up);
@@ -91,7 +99,6 @@ mod tests {
 
     #[test]
     fn utf16_chunk_never_splits_surrogate_pair() {
-        // 19 chữ 'a' + 1 emoji '😀' (2 UTF-16 units) = 21 code units
         let mut s = "a".repeat(19);
         s.push('😀');
         let utf16: Vec<u16> = s.encode_utf16().collect();

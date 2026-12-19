@@ -32,6 +32,18 @@ pub fn flags_to_modifiers(flags: CgEventFlags) -> Modifiers {
     }
 }
 
+/// Phân loại một ký tự Unicode lấy từ sự kiện bàn phím macOS.
+pub fn classify_unicode_char(ch: char) -> SessionEvent {
+    if ('\u{F700}'..='\u{F8FF}').contains(&ch) {
+        return SessionEvent::Navigation;
+    }
+    if is_boundary_char(ch) {
+        SessionEvent::Boundary(ch)
+    } else {
+        SessionEvent::Char(ch)
+    }
+}
+
 /// Chuyển `CGEventRef` (`keyDown`) thành `SessionEvent` bằng `CGEventKeyboardGetUnicodeString`.
 ///
 /// # Safety
@@ -66,13 +78,33 @@ pub unsafe fn key_down_to_session_event(event: CgEventRef) -> Option<SessionEven
     let mut iter = std::char::decode_utf16(buf[..actual_len].iter().copied());
     let first = iter.next()?.ok()?;
     if iter.next().is_some() {
-        // Phím sinh ra chuỗi nhiều ký tự không phải âm tiết chuẩn -> ngắt từ
         return Some(SessionEvent::Boundary(first));
     }
 
-    if is_boundary_char(first) {
-        Some(SessionEvent::Boundary(first))
-    } else {
-        Some(SessionEvent::Char(first))
+    Some(classify_unicode_char(first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_keys_are_navigation() {
+        assert!(matches!(
+            classify_unicode_char('\u{F700}'),
+            SessionEvent::Navigation
+        ));
+        assert!(matches!(
+            classify_unicode_char('\u{F8FF}'),
+            SessionEvent::Navigation
+        ));
+        assert!(matches!(
+            classify_unicode_char('a'),
+            SessionEvent::Char('a')
+        ));
+        assert!(matches!(
+            classify_unicode_char(' '),
+            SessionEvent::Boundary(' ')
+        ));
     }
 }

@@ -1,132 +1,720 @@
-//! Công cụ đo spike M1: phát 1.000 từ tự động ở 120 WPM và 200 WPM qua CGEventTap
-//! và đo thời gian callback (median, p99, max).
+//! Công cụ kiểm thử 1.000 từ thật trên macOS qua `CGEventPost` + `NSTextView`.
 //!
-//! Chạy tay khi đã cấp quyền Accessibility cho Terminal/app:
+//! Chạy tay (cần quyền Accessibility cho terminal/IDE):
 //!   cargo run --release -p xone-os-macos --example spike_1000_words
+//! Tuỳ chọn:
+//!   --wpm 120|200|both   (mặc định: both)
+//!   --words <số>         (mặc định: 1000)
 
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
-
-use xone_ime_core::EngineConfig;
-use xone_os_macos::permission::is_accessibility_trusted;
-use xone_os_macos::tap::MacOsTap;
-use xone_session::{Session, SessionAction, SessionEvent};
-
-fn run_local_session_benchmark(words: &[&str], wpm: u64) -> (usize, u128, u128, u128) {
-    // Nhịp gõ giả lập giữa các phím (1 từ ~ 5 phím)
-    let delay_ms = (60_000 / (wpm * 5)).max(1);
-    let mut session = Session::new(EngineConfig::default());
-    let mut latencies = Vec::with_capacity(words.len() * 6);
-    let mut ok_words = 0usize;
-
-    for (idx, w) in words.iter().enumerate() {
-        let mut screen = String::new();
-        for ch in w.chars() {
-            let t0 = std::time::Instant::now();
-            let act = session.handle(SessionEvent::Char(ch));
-            latencies.push(t0.elapsed().as_nanos());
-            match act {
-                SessionAction::PassThrough => screen.push(ch),
-                SessionAction::Replace {
-                    delete,
-                    insert,
-                    consume,
-                } => {
-                    for _ in 0..delete {
-                        screen.pop();
-                    }
-                    screen.push_str(&insert);
-                    if !consume {
-                        screen.push(ch);
-                    }
-                }
-                SessionAction::ToggledEnabled(_) => {}
-            }
-            if idx < 5 {
-                thread::sleep(Duration::from_millis(delay_ms));
-            }
-        }
-        let t0 = std::time::Instant::now();
-        let act = session.handle(SessionEvent::Boundary(' '));
-        latencies.push(t0.elapsed().as_nanos());
-        if let SessionAction::Replace { delete, insert, .. } = act {
-            for _ in 0..delete {
-                screen.pop();
-            }
-            screen.push_str(&insert);
-        }
-        if !screen.is_empty() {
-            ok_words += 1;
-        }
-    }
-
-    latencies.sort_unstable();
-    let median = latencies[latencies.len() / 2];
-    let p99 = latencies[(latencies.len() * 99) / 100];
-    let max = *latencies.last().unwrap_or(&0);
-    (ok_words, median, p99, max)
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("spike_1000_words chỉ chạy trên macOS.");
 }
 
+#[cfg(target_os = "macos")]
 fn main() {
-    let sample_pool = [
-        "tooi",
-        "ddang",
-        "gox",
-        "tieengs",
-        "vieetj",
-        "dduowngf",
-        "nuowcs",
-        "software",
-        "windows",
-        "rust",
-        "error",
-        "quow",
-        "thuowr",
-        "hoafn",
-        "toasn",
-        "khuyur",
-        "nghieengj",
-        "giengs",
+    macos_bench::run();
+}
+
+#[cfg(target_os = "macos")]
+mod macos_bench {
+    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::mem::transmute;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
+    use xone_os_macos::permission::is_accessibility_trusted;
+    use xone_os_macos::tap::MacOsTap;
+
+    type Id = *mut c_void;
+    type Sel = *mut c_void;
+    type CgEventRef = *mut c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NsPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NsSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NsRect {
+        origin: NsPoint,
+        size: NsSize,
+    }
+
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    const NS_APPLICATION_ACTIVATION_POLICY_REGULAR: isize = 0;
+    const NS_WINDOW_STYLE_MASK_TITLED: usize = 1 << 0;
+    const NS_WINDOW_STYLE_MASK_CLOSABLE: usize = 1 << 1;
+    const NS_WINDOW_STYLE_MASK_RESIZABLE: usize = 1 << 3;
+    const NS_BACKING_STORE_BUFFERED: usize = 2;
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> Id;
+        fn sel_registerName(name: *const c_char) -> Sel;
+        fn objc_msgSend();
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateKeyboardEvent(source: Id, virtual_key: u16, key_down: bool) -> CgEventRef;
+        fn CGEventKeyboardSetUnicodeString(
+            event: CgEventRef,
+            string_length: usize,
+            unicode_string: *const u16,
+        );
+        fn CGEventSetFlags(event: CgEventRef, flags: u64);
+        fn CGEventPost(tap: u32, event: CgEventRef);
+        fn CFRelease(cf: *const c_void);
+    }
+
+    unsafe fn cls(name: &CStr) -> Id {
+        unsafe { objc_getClass(name.as_ptr()) }
+    }
+
+    unsafe fn sel(name: &CStr) -> Sel {
+        unsafe { sel_registerName(name.as_ptr()) }
+    }
+
+    unsafe fn send_0(obj: Id, s: Sel) -> Id {
+        let f: unsafe extern "C" fn(Id, Sel) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s) }
+    }
+
+    unsafe fn send_0_bool(obj: Id, s: Sel) -> bool {
+        let f: unsafe extern "C" fn(Id, Sel) -> bool =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s) }
+    }
+
+    unsafe fn send_1_id(obj: Id, s: Sel, a1: Id) -> Id {
+        let f: unsafe extern "C" fn(Id, Sel, Id) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s, a1) }
+    }
+
+    unsafe fn send_1_bool(obj: Id, s: Sel, a1: bool) {
+        let f: unsafe extern "C" fn(Id, Sel, bool) =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s, a1) };
+    }
+
+    unsafe fn send_1_isize(obj: Id, s: Sel, a1: isize) -> bool {
+        let f: unsafe extern "C" fn(Id, Sel, isize) -> bool =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s, a1) }
+    }
+
+    unsafe fn send_1_f64(obj: Id, s: Sel, a1: f64) -> Id {
+        let f: unsafe extern "C" fn(Id, Sel, f64) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s, a1) }
+    }
+
+    unsafe fn send_rect(obj: Id, s: Sel, rect: NsRect) -> Id {
+        let f: unsafe extern "C" fn(Id, Sel, NsRect) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s, rect) }
+    }
+
+    unsafe fn send_init_window(
+        obj: Id,
+        s: Sel,
+        rect: NsRect,
+        style: usize,
+        backing: usize,
+        defer: bool,
+    ) -> Id {
+        let f: unsafe extern "C" fn(Id, Sel, NsRect, usize, usize, bool) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s, rect, style, backing, defer) }
+    }
+
+    unsafe fn send_cstr(obj: Id, s: Sel) -> *const c_char {
+        let f: unsafe extern "C" fn(Id, Sel) -> *const c_char =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(obj, s) }
+    }
+
+    unsafe fn nsstring(text: &str) -> Id {
+        let cstr = CString::new(text).unwrap_or_else(|_| CString::new("").unwrap_or_default());
+        let ns_string_cls = unsafe { cls(c"NSString") };
+        let f: unsafe extern "C" fn(Id, Sel, *const c_char) -> Id =
+            unsafe { transmute(objc_msgSend as *const ()) };
+        unsafe { f(ns_string_cls, sel(c"stringWithUTF8String:"), cstr.as_ptr()) }
+    }
+
+    struct WordCase {
+        raw: &'static str,
+        expected: &'static str,
+        ends_with_newline: bool,
+    }
+
+    const CORPUS: &[WordCase] = &[
+        WordCase {
+            raw: "tieengs",
+            expected: "tiếng",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "vieetj",
+            expected: "việt",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "nguowif",
+            expected: "người",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "thuowng",
+            expected: "thương",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "duwowng",
+            expected: "dương",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "quaan",
+            expected: "quân",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "gieengs",
+            expected: "giếng",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "dduowngf",
+            expected: "đường",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "hoaf",
+            expected: "hoà",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "thuys",
+            expected: "thuý",
+            ends_with_newline: true,
+        },
+        WordCase {
+            raw: "error",
+            expected: "error",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "windows",
+            expected: "windows",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "software",
+            expected: "software",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "system",
+            expected: "system",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "xonevn",
+            expected: "xone.vn",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "tieess\x08s",
+            expected: "tiế",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "vieetjj\x08j",
+            expected: "việt",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "thuowng\x08\x08f",
+            expected: "thườ",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "nguyeenx",
+            expected: "nguyễn",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "khuyur",
+            expected: "khuỷu",
+            ends_with_newline: true,
+        },
+        WordCase {
+            raw: "sooocs",
+            expected: "soóc",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "booongs",
+            expected: "boóng",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "xooong",
+            expected: "xoong",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "caay",
+            expected: "cây",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "bieern",
+            expected: "biển",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "nhaf",
+            expected: "nhà",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "cuwa",
+            expected: "cưa",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "mawts",
+            expected: "mắt",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "server",
+            expected: "server",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "param",
+            expected: "param",
+            ends_with_newline: true,
+        },
+        WordCase {
+            raw: "ddax",
+            expected: "đã",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "toot",
+            expected: "tôt",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "been",
+            expected: "bên",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "laau",
+            expected: "lâu",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "mowis",
+            expected: "mới",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "xanh",
+            expected: "xanh",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "trawngs",
+            expected: "trắng",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "vaang",
+            expected: "vâng",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "test",
+            expected: "test",
+            ends_with_newline: false,
+        },
+        WordCase {
+            raw: "macos",
+            expected: "macos",
+            ends_with_newline: true,
+        },
     ];
-    let mut words = Vec::with_capacity(1000);
-    for i in 0..1000 {
-        words.push(sample_pool[i % sample_pool.len()]);
+
+    fn mac_keycode_for_ascii(ch: char) -> u16 {
+        match ch.to_ascii_lowercase() {
+            'a' => 0,
+            's' => 1,
+            'd' => 2,
+            'f' => 3,
+            'h' => 4,
+            'g' => 5,
+            'z' => 6,
+            'x' => 7,
+            'c' => 8,
+            'v' => 9,
+            'b' => 11,
+            'q' => 12,
+            'w' => 13,
+            'e' => 14,
+            'r' => 15,
+            'y' => 16,
+            't' => 17,
+            '1' => 18,
+            '2' => 19,
+            '3' => 20,
+            '4' => 21,
+            '6' => 22,
+            '5' => 23,
+            '9' => 25,
+            '7' => 26,
+            '8' => 28,
+            '0' => 29,
+            'o' => 31,
+            'u' => 32,
+            'i' => 34,
+            'p' => 35,
+            'l' => 37,
+            'j' => 38,
+            'k' => 40,
+            'n' => 45,
+            'm' => 46,
+            ' ' => 49,
+            '\n' => 36,
+            '\x08' => 51,
+            _ => 0,
+        }
     }
 
-    let (ok_120, med_120, p99_120, max_120) = run_local_session_benchmark(&words, 120);
-    println!(
-        "120 WPM (session): {ok_120}/1000 từ | median={med_120} ns, p99={p99_120} ns, max={max_120} ns"
-    );
-
-    let (ok_200, med_200, p99_200, max_200) = run_local_session_benchmark(&words, 200);
-    println!(
-        "200 WPM (session): {ok_200}/1000 từ | median={med_200} ns, p99={p99_200} ns, max={max_200} ns"
-    );
-
-    if !is_accessibility_trusted() {
-        println!("CGEventTap live: Chưa cấp quyền Accessibility cho tiến trình hiện tại.");
-        return;
-    }
-
-    let status_hit = Arc::new(Mutex::new(0usize));
-    let status_clone = Arc::clone(&status_hit);
-    match MacOsTap::start(
-        EngineConfig::default(),
-        Box::new(move |_| {
-            if let Ok(mut c) = status_clone.lock() {
-                *c += 1;
+    fn post_key(ch: char) {
+        let vk = mac_keycode_for_ascii(ch);
+        let utf16 = [ch as u16];
+        for down in [true, false] {
+            let ev = unsafe { CGEventCreateKeyboardEvent(null_mut(), vk, down) };
+            if ev.is_null() {
+                continue;
             }
-        }),
-    ) {
-        Ok(tap) => {
-            println!("CGEventTap live: Khởi tạo thành công.");
-            let stats = tap.callback_stats();
-            println!(
-                "Callback stats: count={}, median={} ns, p99={} ns, max={} ns",
-                stats.count, stats.median_ns, stats.p99_ns, stats.max_ns
+            unsafe {
+                CGEventSetFlags(ev, 0);
+                if ch != '\x08' && ch != '\n' {
+                    CGEventKeyboardSetUnicodeString(ev, 1, utf16.as_ptr());
+                }
+                CGEventPost(K_CG_HID_EVENT_TAP, ev);
+                CFRelease(ev.cast());
+            }
+        }
+    }
+
+    struct BenchArgs {
+        total_words: usize,
+        wpms: Vec<u64>,
+    }
+
+    fn parse_args() -> BenchArgs {
+        let mut total_words = 1000usize;
+        let mut wpms = vec![120u64, 200u64];
+        let mut it = std::env::args().skip(1);
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--words" => {
+                    if let Some(v) = it.next() {
+                        if let Ok(n) = v.parse::<usize>() {
+                            if n > 0 {
+                                total_words = n;
+                            }
+                        }
+                    }
+                }
+                "--wpm" => {
+                    if let Some(v) = it.next() {
+                        match v.as_str() {
+                            "120" => wpms = vec![120],
+                            "200" => wpms = vec![200],
+                            "both" => wpms = vec![120, 200],
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        BenchArgs { total_words, wpms }
+    }
+
+    pub fn run() {
+        if !is_accessibility_trusted() {
+            eprintln!(
+                "LỖI: Tiến trình hiện tại chưa được cấp quyền Accessibility.\n\
+                 Hãy bật quyền cho Terminal/IDE trong System Settings > Privacy & Security > Accessibility rồi chạy lại."
+            );
+            std::process::exit(1);
+        }
+
+        let args = parse_args();
+
+        let cfg = EngineConfig {
+            enabled: true,
+            method: InputMethod::Telex,
+            tone_style: ToneStyle::Modern,
+            quick_consonant_start: false,
+            quick_consonant_end: false,
+            auto_restore_english: true,
+            enable_macros: true,
+        };
+
+        let app = unsafe { send_0(cls(c"NSApplication"), sel(c"sharedApplication")) };
+        unsafe {
+            send_1_isize(
+                app,
+                sel(c"setActivationPolicy:"),
+                NS_APPLICATION_ACTIVATION_POLICY_REGULAR,
             );
         }
-        Err(e) => println!("CGEventTap live lỗi: {e}"),
+
+        let frame = NsRect {
+            origin: NsPoint { x: 0.0, y: 0.0 },
+            size: NsSize {
+                width: 760.0,
+                height: 520.0,
+            },
+        };
+        let style = NS_WINDOW_STYLE_MASK_TITLED
+            | NS_WINDOW_STYLE_MASK_CLOSABLE
+            | NS_WINDOW_STYLE_MASK_RESIZABLE;
+        let window = unsafe {
+            let alloc = send_0(cls(c"NSWindow"), sel(c"alloc"));
+            send_init_window(
+                alloc,
+                sel(c"initWithContentRect:styleMask:backing:defer:"),
+                frame,
+                style,
+                NS_BACKING_STORE_BUFFERED,
+                false,
+            )
+        };
+        unsafe {
+            let title = nsstring("XONE Type — Kiểm thử 1.000 từ thật");
+            send_1_id(window, sel(c"setTitle:"), title);
+        }
+
+        let text_view = unsafe {
+            let alloc = send_0(cls(c"NSTextView"), sel(c"alloc"));
+            send_rect(alloc, sel(c"initWithFrame:"), frame)
+        };
+        unsafe {
+            send_1_bool(text_view, sel(c"setRichText:"), false);
+            send_1_bool(
+                text_view,
+                sel(c"setAutomaticQuoteSubstitutionEnabled:"),
+                false,
+            );
+            send_1_bool(
+                text_view,
+                sel(c"setAutomaticDashSubstitutionEnabled:"),
+                false,
+            );
+            send_1_bool(
+                text_view,
+                sel(c"setAutomaticTextReplacementEnabled:"),
+                false,
+            );
+            send_1_bool(
+                text_view,
+                sel(c"setAutomaticSpellingCorrectionEnabled:"),
+                false,
+            );
+            send_1_bool(text_view, sel(c"setContinuousSpellCheckingEnabled:"), false);
+            send_1_id(window, sel(c"setContentView:"), text_view);
+            send_0(window, sel(c"center"));
+            send_1_id(window, sel(c"makeKeyAndOrderFront:"), null_mut());
+            send_1_id(window, sel(c"makeFirstResponder:"), text_view);
+            send_1_bool(app, sel(c"activateIgnoringOtherApps:"), true);
+        }
+
+        let run_loop = unsafe { send_0(cls(c"NSRunLoop"), sel(c"currentRunLoop")) };
+        let pump = |secs: f64| unsafe {
+            let date = send_1_f64(cls(c"NSDate"), sel(c"dateWithTimeIntervalSinceNow:"), secs);
+            send_1_id(run_loop, sel(c"runUntilDate:"), date);
+        };
+        pump(0.3);
+
+        for wpm in args.wpms {
+            let tap = match MacOsTap::start(cfg, Box::new(|_| {})) {
+                Ok(t) => Arc::new(t),
+                Err(e) => {
+                    eprintln!("Không khởi động được CGEventTap: {e}");
+                    std::process::exit(1);
+                }
+            };
+            tap.add_macro("xonevn", "xone.vn");
+
+            unsafe {
+                let empty = nsstring("");
+                send_1_id(text_view, sel(c"setString:"), empty);
+                send_1_id(window, sel(c"makeKeyAndOrderFront:"), null_mut());
+                send_1_id(window, sel(c"makeFirstResponder:"), text_view);
+                send_1_bool(app, sel(c"activateIgnoringOtherApps:"), true);
+            }
+            pump(0.2);
+
+            let is_key = Arc::new(AtomicBool::new(unsafe {
+                send_0_bool(window, sel(c"isKeyWindow"))
+            }));
+            let done = Arc::new(AtomicBool::new(false));
+            let aborted = Arc::new(AtomicBool::new(false));
+
+            let mut expected = String::new();
+            let mut expected_words: Vec<String> = Vec::with_capacity(args.total_words);
+            for i in 0..args.total_words {
+                let item = &CORPUS[i % CORPUS.len()];
+                expected.push_str(item.expected);
+                expected_words.push(item.expected.to_string());
+                if i + 1 < args.total_words {
+                    if item.ends_with_newline {
+                        expected.push('\n');
+                    } else {
+                        expected.push(' ');
+                    }
+                }
+            }
+
+            let delay_ms = (60_000u64 / (wpm * 6)).max(10);
+            let total_words = args.total_words;
+            let is_key_w = Arc::clone(&is_key);
+            let done_w = Arc::clone(&done);
+            let aborted_w = Arc::clone(&aborted);
+
+            let started = Instant::now();
+            let worker = std::thread::spawn(move || {
+                for i in 0..total_words {
+                    let item = &CORPUS[i % CORPUS.len()];
+                    for ch in item.raw.chars() {
+                        if !is_key_w.load(Ordering::Acquire) {
+                            aborted_w.store(true, Ordering::Release);
+                            done_w.store(true, Ordering::Release);
+                            return;
+                        }
+                        post_key(ch);
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                    if i + 1 < total_words {
+                        if !is_key_w.load(Ordering::Acquire) {
+                            aborted_w.store(true, Ordering::Release);
+                            done_w.store(true, Ordering::Release);
+                            return;
+                        }
+                        let boundary = if item.ends_with_newline { '\n' } else { ' ' };
+                        post_key(boundary);
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                done_w.store(true, Ordering::Release);
+            });
+
+            while !done.load(Ordering::Acquire) {
+                let key_now = unsafe { send_0_bool(window, sel(c"isKeyWindow")) };
+                is_key.store(key_now, Ordering::Release);
+                pump(0.02);
+            }
+            let _ = worker.join();
+            let elapsed = started.elapsed();
+
+            if aborted.load(Ordering::Acquire) {
+                eprintln!(
+                    "DỪNG KHẨN CẤP ({wpm} WPM): Cửa sổ kiểm thử mất focus, đã dừng ngay để không gõ sang ứng dụng khác."
+                );
+                std::process::exit(2);
+            }
+
+            let actual = unsafe {
+                let ns_str = send_0(text_view, sel(c"string"));
+                let ptr = send_cstr(ns_str, sel(c"UTF8String"));
+                if ptr.is_null() {
+                    String::new()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                }
+            };
+
+            let char_mismatch = expected
+                .chars()
+                .zip(actual.chars())
+                .position(|(a, b)| a != b);
+            let same_len = expected.chars().count() == actual.chars().count();
+
+            let actual_words: Vec<&str> = actual
+                .split([' ', '\n'])
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut wrong_words = Vec::new();
+            for (idx, exp_w) in expected_words.iter().enumerate() {
+                let got_w = actual_words.get(idx).copied().unwrap_or("<THIẾU>");
+                if got_w != exp_w {
+                    wrong_words.push((idx + 1, exp_w.as_str(), got_w));
+                }
+            }
+
+            let stats = tap.callback_stats();
+            println!(
+                "=== KẾT QUẢ {total_words} TỪ @ {wpm} WPM (delay={delay_ms}ms/phím, thời gian={:.2}s) ===",
+                elapsed.as_secs_f64()
+            );
+            println!(
+                "Khớp từng ký tự: {}",
+                if char_mismatch.is_none() && same_len {
+                    "ĐẠT 100%"
+                } else {
+                    "KHÔNG KHỚP"
+                }
+            );
+            if let Some(pos) = char_mismatch {
+                println!(
+                    "Lệch đầu tiên tại ký tự #{pos}: mong đợi={} ký tự, thực tế={} ký tự",
+                    expected.chars().count(),
+                    actual.chars().count()
+                );
+            }
+            println!("Từ sai: {}/{}", wrong_words.len(), expected_words.len());
+            for (idx, exp_w, got_w) in wrong_words.iter().take(20) {
+                println!("  Từ #{idx}: mong đợi `{exp_w}` != thực tế `{got_w}`");
+            }
+            println!(
+                "callback_stats: count={} median={}ns ({:.2}µs) p99={}ns ({:.2}µs) max={}ns ({:.2}µs)",
+                stats.count,
+                stats.median_ns,
+                stats.median_ns as f64 / 1000.0,
+                stats.p99_ns,
+                stats.p99_ns as f64 / 1000.0,
+                stats.max_ns,
+                stats.max_ns as f64 / 1000.0
+            );
+        }
     }
 }

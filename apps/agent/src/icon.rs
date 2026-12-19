@@ -1,4 +1,6 @@
-//! Vẽ icon RGBA 32×32 đơn giản cho Menu Bar (`V` / `E` / `!`).
+//! Vẽ icon template monochrome (đen + alpha) 32×32 cho Menu Bar macOS (`V` / `E` / `!`).
+
+#![cfg(any(target_os = "macos", target_os = "windows"))]
 
 use tray_icon::Icon;
 
@@ -14,40 +16,20 @@ pub fn build_tray_icon(badge: TrayBadge) -> Result<Icon, String> {
     const H: usize = 32;
     let mut rgba = vec![0u8; W * H * 4];
 
-    let (bg_r, bg_g, bg_b) = match badge {
-        TrayBadge::Vietnamese => (16, 185, 129), // Emerald
-        TrayBadge::English => (100, 116, 139),   // Slate
-        TrayBadge::Blocked => (217, 119, 6),     // Amber
-    };
-
-    // Vẽ nền bo tròn
-    for y in 0..H {
-        for x in 0..W {
-            let dx = if x < 6 {
-                6 - x
-            } else if x >= W - 6 {
-                x - (W - 7)
-            } else {
-                0
-            };
-            let dy = if y < 6 {
-                6 - y
-            } else if y >= H - 6 {
-                y - (H - 7)
-            } else {
-                0
-            };
-            if dx * dx + dy * dy <= 36 {
+    // Vẽ khung viền bo tròn mảnh (màu đen alpha cho template image)
+    for y in 2..(H - 2) {
+        for x in 2..(W - 2) {
+            let is_border = x <= 3 || x >= W - 4 || y <= 3 || y >= H - 4;
+            if is_border {
                 let idx = (y * W + x) * 4;
-                rgba[idx] = bg_r;
-                rgba[idx + 1] = bg_g;
-                rgba[idx + 2] = bg_b;
+                rgba[idx] = 0;
+                rgba[idx + 1] = 0;
+                rgba[idx + 2] = 0;
                 rgba[idx + 3] = 255;
             }
         }
     }
 
-    // Vẽ chữ V / E / ! màu trắng ở giữa (bitmap 5x7 phóng to 3x)
     let glyph: [&str; 7] = match badge {
         TrayBadge::Vietnamese => [
             "#...#", "#...#", "#...#", "#...#", ".#.#.", ".#.#.", "..#..",
@@ -71,9 +53,9 @@ pub fn build_tray_icon(badge: TrayBadge) -> Result<Icon, String> {
                         let px = ox + gx * scale + sx;
                         let py = oy + gy * scale + sy;
                         let idx = (py * W + px) * 4;
-                        rgba[idx] = 255;
-                        rgba[idx + 1] = 255;
-                        rgba[idx + 2] = 255;
+                        rgba[idx] = 0;
+                        rgba[idx + 1] = 0;
+                        rgba[idx + 2] = 0;
                         rgba[idx + 3] = 255;
                     }
                 }

@@ -10,5 +10,7 @@ description = "Tiến trình nền XONE Type (menu bar V/E và bộ gõ hệ th�
 xone-ime-core = { path = "../../crates/xone-ime-core" }
 xone-session = { path = "../../crates/xone-session" }
 xone-os-macos = { path = "../../crates/xone-os-macos" }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = "0.19"
 winit = "0.30"

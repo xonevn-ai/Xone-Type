@@ -32,7 +32,7 @@ pub enum SessionAction {
     PassThrough,
     Replace {
         delete: u8,
-        insert: String,
+        insert: Zeroizing<String>,
         consume: bool,
     },
     ToggledEnabled(bool),
@@ -50,6 +50,12 @@ const TERMINAL_OR_EDITOR_IDS: &[&str] = &[
     "org.vim.MacVim",
     "com.sublimetext.4",
     "com.sublimetext.3",
+    "com.google.antigravity-ide",
+    "com.google.antigravity",
+    "com.apple.dt.Xcode",
+    "com.mitchellh.ghostty",
+    "dev.zed.Zed",
+    "ai.opencode.desktop",
 ];
 
 pub fn is_terminal_or_editor(app_id: &str) -> bool {
@@ -69,6 +75,7 @@ pub struct Session {
     current_app: String,
     secure_input: bool,
     ctrl_shift_armed: bool,
+    cleared_by_shortcut_or_mouse: bool,
 }
 
 impl Session {
@@ -79,6 +86,7 @@ impl Session {
             current_app: String::new(),
             secure_input: false,
             ctrl_shift_armed: false,
+            cleared_by_shortcut_or_mouse: false,
         }
     }
 
@@ -89,7 +97,12 @@ impl Session {
     pub fn set_config(&mut self, cfg: EngineConfig) {
         self.cfg = cfg;
         self.ctrl_shift_armed = false;
+        self.cleared_by_shortcut_or_mouse = false;
         self.engine.set_config(cfg);
+    }
+
+    pub fn add_macro(&mut self, trigger: &str, expansion: &str) {
+        self.engine.macros_mut().insert(trigger, expansion);
     }
 
     pub fn is_secure_input(&self) -> bool {
@@ -98,6 +111,7 @@ impl Session {
 
     pub fn reset(&mut self) {
         self.ctrl_shift_armed = false;
+        self.cleared_by_shortcut_or_mouse = false;
         self.engine.reset();
     }
 
@@ -130,14 +144,23 @@ impl Session {
             }
             SessionEvent::FocusChanged { app_id } => {
                 self.ctrl_shift_armed = false;
+                let keep_new_word = self.cleared_by_shortcut_or_mouse;
+                self.cleared_by_shortcut_or_mouse = false;
                 self.current_app = app_id;
+                if !keep_new_word {
+                    self.engine.reset();
+                }
+                SessionAction::PassThrough
+            }
+            SessionEvent::MouseDown | SessionEvent::ShortcutModifiers => {
+                self.ctrl_shift_armed = false;
+                self.cleared_by_shortcut_or_mouse = true;
                 self.engine.reset();
                 SessionAction::PassThrough
             }
-            SessionEvent::MouseDown
-            | SessionEvent::Navigation
-            | SessionEvent::ShortcutModifiers => {
+            SessionEvent::Navigation => {
                 self.ctrl_shift_armed = false;
+                self.cleared_by_shortcut_or_mouse = false;
                 self.engine.reset();
                 SessionAction::PassThrough
             }
@@ -154,7 +177,7 @@ impl Session {
                 if ed.consume {
                     SessionAction::Replace {
                         delete: ed.delete,
-                        insert: Zeroizing::new(ed.insert.to_string()).to_string(),
+                        insert: Zeroizing::new(ed.insert.to_string()),
                         consume: true,
                     }
                 } else {
@@ -173,7 +196,7 @@ impl Session {
                 } else {
                     SessionAction::Replace {
                         delete: ed.delete,
-                        insert: ed.insert.to_string(),
+                        insert: Zeroizing::new(ed.insert.to_string()),
                         consume: ed.consume,
                     }
                 }
@@ -189,7 +212,7 @@ impl Session {
                 } else {
                     SessionAction::Replace {
                         delete: ed.delete,
-                        insert: ed.insert.to_string(),
+                        insert: Zeroizing::new(ed.insert.to_string()),
                         consume: ed.consume,
                     }
                 }
@@ -205,7 +228,7 @@ impl Session {
                 } else {
                     SessionAction::Replace {
                         delete: ed.delete,
-                        insert: ed.insert.to_string(),
+                        insert: Zeroizing::new(ed.insert.to_string()),
                         consume: ed.consume,
                     }
                 }
@@ -334,6 +357,12 @@ mod tests {
             "com.googlecode.iterm2",
             "com.microsoft.VSCode",
             "com.jetbrains.intellij",
+            "com.google.antigravity-ide",
+            "com.google.antigravity",
+            "com.apple.dt.Xcode",
+            "com.mitchellh.ghostty",
+            "dev.zed.Zed",
+            "ai.opencode.desktop",
         ] {
             s.handle(SessionEvent::FocusChanged { app_id: app.into() });
             for ch in ['v', 'i', 'e', 'e', 't', 'j'] {
@@ -342,6 +371,35 @@ mod tests {
             let act_term = s.handle(SessionEvent::Escape);
             assert!(matches!(act_term, SessionAction::PassThrough), "{app}");
         }
+    }
+
+    #[test]
+    fn late_focus_changed_after_shortcut_or_mouse_does_not_clear_new_word() {
+        let mut s = Session::new(EngineConfig::default());
+        let mut screen = String::new();
+
+        for ch in ['t', 'i'] {
+            let act = s.handle(SessionEvent::Char(ch));
+            apply_action(&mut screen, act, Some(ch));
+        }
+        s.handle(SessionEvent::ShortcutModifiers);
+        screen.clear();
+
+        for ch in ['t', 'i', 'e'] {
+            let act = s.handle(SessionEvent::Char(ch));
+            apply_action(&mut screen, act, Some(ch));
+        }
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.dt.Xcode".into(),
+        });
+        for ch in ['e', 'n', 'g', 's'] {
+            let act = s.handle(SessionEvent::Char(ch));
+            apply_action(&mut screen, act, Some(ch));
+        }
+        assert_eq!(screen, "tiếng");
+
+        let act_esc = s.handle(SessionEvent::Escape);
+        assert!(matches!(act_esc, SessionAction::PassThrough));
     }
 
     #[test]

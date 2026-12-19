@@ -102,6 +102,8 @@ extern "C" {
     );
     #[link_name = "CGEventGetFlags"]
     pub fn cg_event_get_flags(event: CgEventRef) -> CgEventFlags;
+    #[link_name = "CGEventSetFlags"]
+    pub fn cg_event_set_flags(event: CgEventRef, flags: CgEventFlags);
     #[link_name = "CGEventGetIntegerValueField"]
     pub fn cg_event_get_integer_value_field(event: CgEventRef, field: u32) -> i64;
     #[link_name = "CGEventSetIntegerValueField"]

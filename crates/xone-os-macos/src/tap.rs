@@ -1,12 +1,15 @@
-//! Vòng lặp `CGEventTap` trên luồng riêng với `CFRunLoop`, tự bật lại khi bị tắt.
+//! Vòng lặp `CGEventTap` trên luồng riêng với `CFRunLoop`:
+//! - Tự gỡ nếu mất quyền Accessibility hoặc quá giờ 3 lần trong 10 giây
+//! - Khôi phục khi `Mutex<Session>` bị nhiễm độc (poisoned)
+//! - Không gọi `AXIsProcessTrusted` trong callback
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use xone_ime_core::EngineConfig;
 use xone_session::{Session, SessionAction, SessionEvent};
@@ -23,14 +26,11 @@ use crate::ffi::{
 };
 use crate::hotkey::{flags_to_modifiers, key_down_to_session_event};
 use crate::inject::{is_self_injected, post_replace};
-use crate::permission::is_accessibility_trusted;
-use crate::secure::is_secure_input_enabled;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct StatusSnapshot {
-    pub enabled: bool,
-    pub accessibility_trusted: bool,
-    pub secure_input: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TapNotice {
+    ToggledEnabled(bool),
+    DisabledByTimeout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,14 +42,32 @@ pub struct CallbackStats {
 }
 
 const MAX_LATENCY_SAMPLES: usize = 4096;
+const TIMEOUT_WINDOW: Duration = Duration::from_secs(10);
+const MAX_TIMEOUTS_IN_WINDOW: usize = 3;
 
 struct SharedState {
     session: Mutex<Session>,
     latencies_ns: Mutex<Vec<u64>>,
+    timeout_history: Mutex<Vec<Instant>>,
     tap_port: AtomicPtr<c_void>,
     run_loop: AtomicPtr<c_void>,
-    last_secure: AtomicBool,
-    on_status: Box<dyn Fn(StatusSnapshot) + Send + Sync>,
+    trusted: AtomicBool,
+    disabled_by_timeout: AtomicBool,
+    on_notice: Box<dyn Fn(TapNotice) + Send + Sync>,
+}
+
+/// Lấy `MutexGuard<Session>`, tự động khôi phục và tạo phiên mới nếu mutex bị nhiễm độc do panic.
+pub fn lock_session_recover(mutex: &Mutex<Session>) -> MutexGuard<'_, Session> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            let cfg = guard.config();
+            *guard = Session::new(cfg);
+            mutex.clear_poison();
+            guard
+        }
+    }
 }
 
 impl SharedState {
@@ -62,12 +80,13 @@ impl SharedState {
         }
     }
 
-    fn emit_status(&self, enabled: bool, secure: bool) {
-        (self.on_status)(StatusSnapshot {
-            enabled,
-            accessibility_trusted: is_accessibility_trusted(),
-            secure_input: secure,
-        });
+    fn record_timeout_and_should_stop(&self, now: Instant) -> bool {
+        let Ok(mut hist) = self.timeout_history.lock() else {
+            return true;
+        };
+        hist.retain(|&t| now.saturating_duration_since(t) <= TIMEOUT_WINDOW);
+        hist.push(now);
+        hist.len() >= MAX_TIMEOUTS_IN_WINDOW
     }
 }
 
@@ -81,40 +100,48 @@ extern "C" fn tap_callback(
         return event;
     }
 
-    // SAFETY: `user_info` là con trỏ thô trỏ tới `Arc<SharedState>` còn sống trong suốt vòng đời tap.
+    // SAFETY: `user_info` trỏ tới `Arc<SharedState>` còn sống trong suốt vòng đời tap.
     let shared = unsafe { &*(user_info as *const SharedState) };
 
     let result = catch_unwind(AssertUnwindSafe(|| -> CgEventRef {
         let t0 = Instant::now();
 
-        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
-            || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
-        {
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT {
             let port = shared.tap_port.load(Ordering::Acquire) as CfMachPortRef;
-            if !port.is_null() {
+            let rl = shared.run_loop.load(Ordering::Acquire) as CfRunLoopRef;
+            let too_many_timeouts = shared.record_timeout_and_should_stop(Instant::now());
+
+            if too_many_timeouts || !shared.trusted.load(Ordering::Acquire) {
+                if !port.is_null() {
+                    unsafe { cg_event_tap_enable(port, false) };
+                }
+                if !rl.is_null() {
+                    unsafe { cf_run_loop_stop(rl) };
+                }
+                if too_many_timeouts && !shared.disabled_by_timeout.swap(true, Ordering::AcqRel) {
+                    (shared.on_notice)(TapNotice::DisabledByTimeout);
+                }
+            } else if !port.is_null() {
                 unsafe { cg_event_tap_enable(port, true) };
             }
-            if let Ok(mut session) = shared.session.lock() {
-                session.reset();
+            lock_session_recover(&shared.session).reset();
+            return event;
+        }
+
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+            let port = shared.tap_port.load(Ordering::Acquire) as CfMachPortRef;
+            if shared.trusted.load(Ordering::Acquire)
+                && !shared.disabled_by_timeout.load(Ordering::Acquire)
+                && !port.is_null()
+            {
+                unsafe { cg_event_tap_enable(port, true) };
             }
+            lock_session_recover(&shared.session).reset();
             return event;
         }
 
-        if event.is_null() {
+        if event.is_null() || unsafe { is_self_injected(event) } {
             return event;
-        }
-
-        if unsafe { is_self_injected(event) } {
-            return event;
-        }
-
-        let secure_now = is_secure_input_enabled();
-        let prev_secure = shared.last_secure.swap(secure_now, Ordering::AcqRel);
-        if secure_now != prev_secure {
-            if let Ok(mut session) = shared.session.lock() {
-                session.handle(SessionEvent::SecureInputChanged(secure_now));
-                shared.emit_status(session.config().enabled, secure_now);
-            }
         }
 
         let session_event = match event_type {
@@ -133,16 +160,14 @@ extern "C" fn tap_callback(
         };
 
         let action = {
-            let Ok(mut session) = shared.session.lock() else {
-                return event;
-            };
+            let mut session = lock_session_recover(&shared.session);
             session.handle(session_event)
         };
 
         let out_event = match action {
             SessionAction::PassThrough => event,
             SessionAction::ToggledEnabled(enabled) => {
-                shared.emit_status(enabled, secure_now);
+                (shared.on_notice)(TapNotice::ToggledEnabled(enabled));
                 event
             }
             SessionAction::Replace {
@@ -159,17 +184,14 @@ extern "C" fn tap_callback(
             }
         };
 
-        let elapsed = t0.elapsed().as_nanos() as u64;
-        shared.record_latency(elapsed);
+        shared.record_latency(t0.elapsed().as_nanos() as u64);
         out_event
     }));
 
     match result {
         Ok(ev) => ev,
         Err(_) => {
-            if let Ok(mut session) = shared.session.lock() {
-                session.reset();
-            }
+            lock_session_recover(&shared.session).reset();
             event
         }
     }
@@ -184,15 +206,17 @@ pub struct MacOsTap {
 impl MacOsTap {
     pub fn start(
         cfg: EngineConfig,
-        on_status: Box<dyn Fn(StatusSnapshot) + Send + Sync>,
+        on_notice: Box<dyn Fn(TapNotice) + Send + Sync>,
     ) -> Result<Self, &'static str> {
         let shared = Arc::new(SharedState {
             session: Mutex::new(Session::new(cfg)),
             latencies_ns: Mutex::new(Vec::with_capacity(MAX_LATENCY_SAMPLES)),
+            timeout_history: Mutex::new(Vec::with_capacity(4)),
             tap_port: AtomicPtr::new(null_mut()),
             run_loop: AtomicPtr::new(null_mut()),
-            last_secure: AtomicBool::new(is_secure_input_enabled()),
-            on_status,
+            trusted: AtomicBool::new(true),
+            disabled_by_timeout: AtomicBool::new(false),
+            on_notice,
         });
 
         let raw_arc = Arc::into_raw(Arc::clone(&shared));
@@ -277,18 +301,28 @@ impl MacOsTap {
         }
     }
 
+    pub fn set_trusted(&self, trusted: bool) {
+        self.shared.trusted.store(trusted, Ordering::Release);
+    }
+
     pub fn set_config(&self, cfg: EngineConfig) {
-        if let Ok(mut session) = self.shared.session.lock() {
-            session.set_config(cfg);
-            let secure = self.shared.last_secure.load(Ordering::Acquire);
-            self.shared.emit_status(cfg.enabled, secure);
-        }
+        lock_session_recover(&self.shared.session).set_config(cfg);
+    }
+
+    pub fn add_macro(&self, trigger: &str, expansion: &str) {
+        lock_session_recover(&self.shared.session).add_macro(trigger, expansion);
     }
 
     pub fn set_current_app(&self, app_id: String) {
-        if let Ok(mut session) = self.shared.session.lock() {
-            session.handle(SessionEvent::FocusChanged { app_id });
-        }
+        lock_session_recover(&self.shared.session).handle(SessionEvent::FocusChanged { app_id });
+    }
+
+    pub fn set_secure_input(&self, active: bool) {
+        lock_session_recover(&self.shared.session).handle(SessionEvent::SecureInputChanged(active));
+    }
+
+    pub fn is_disabled_by_timeout(&self) -> bool {
+        self.shared.disabled_by_timeout.load(Ordering::Acquire)
     }
 
     pub fn callback_stats(&self) -> CallbackStats {
@@ -315,6 +349,11 @@ impl MacOsTap {
 
 impl Drop for MacOsTap {
     fn drop(&mut self) {
+        self.shared.trusted.store(false, Ordering::Release);
+        let port = self.shared.tap_port.load(Ordering::Acquire) as CfMachPortRef;
+        if !port.is_null() {
+            unsafe { cg_event_tap_enable(port, false) };
+        }
         let rl = self.shared.run_loop.load(Ordering::Acquire) as CfRunLoopRef;
         if !rl.is_null() {
             unsafe { cf_run_loop_stop(rl) };
@@ -328,5 +367,29 @@ impl Drop for MacOsTap {
                 drop(Arc::from_raw(addr as *const SharedState));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_mutex_recovers_clean_session() {
+        let mutex = Mutex::new(Session::new(EngineConfig::default()));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let mut guard = mutex.lock().unwrap();
+            guard.handle(SessionEvent::Char('v'));
+            panic!("simulated panic while holding session lock");
+        }));
+        assert!(mutex.is_poisoned());
+
+        let mut recovered = lock_session_recover(&mutex);
+        assert!(!mutex.is_poisoned());
+        // Bộ đệm đã được tạo lại sạch từ cấu hình
+        assert!(matches!(
+            recovered.handle(SessionEvent::Char('a')),
+            SessionAction::PassThrough
+        ));
     }
 }

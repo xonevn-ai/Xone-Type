@@ -20,11 +20,10 @@ pub mod tap;
 pub mod stub {
     use xone_ime_core::EngineConfig;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct StatusSnapshot {
-        pub enabled: bool,
-        pub accessibility_trusted: bool,
-        pub secure_input: bool,
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TapNotice {
+        ToggledEnabled(bool),
+        DisabledByTimeout,
     }
 
     pub struct MacOsTap;
@@ -32,16 +31,21 @@ pub mod stub {
     impl MacOsTap {
         pub fn start(
             _cfg: EngineConfig,
-            _on_status: Box<dyn Fn(StatusSnapshot) + Send + Sync>,
+            _on_notice: Box<dyn Fn(TapNotice) + Send + Sync>,
         ) -> Result<Self, &'static str> {
             Err("xone-os-macos chỉ chạy trên macOS")
         }
 
+        pub fn set_trusted(&self, _trusted: bool) {}
         pub fn set_config(&self, _cfg: EngineConfig) {}
-
+        pub fn add_macro(&self, _trigger: &str, _expansion: &str) {}
         pub fn set_current_app(&self, _app_id: String) {}
+        pub fn set_secure_input(&self, _active: bool) {}
+        pub fn is_disabled_by_timeout(&self) -> bool {
+            false
+        }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use stub::{MacOsTap, StatusSnapshot};
+pub use stub::{MacOsTap, TapNotice};

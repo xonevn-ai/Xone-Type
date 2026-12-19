@@ -9,3 +9,4 @@ description = "Tầng nhận và chèn phím macOS bằng CGEventTap cho XONE Ty
 [dependencies]
 xone-ime-core = { path = "../xone-ime-core" }
 xone-session = { path = "../xone-session" }
+zeroize = "1.8"
