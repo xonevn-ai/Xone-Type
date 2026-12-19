@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/xone-ime-core",
+    "crates/xone-config",
     "crates/xone-session",
     "crates/xone-os-macos",
     "apps/agent",
