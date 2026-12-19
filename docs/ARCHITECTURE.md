@@ -8,11 +8,11 @@
 
 ```text
 +-----------------------------------------------------------------------+
-|                       UI & CONTROL CENTER                             |
-|   Tauri v2 + React 19 + TypeScript + Tailwind CSS v4                  |
-|   - System Tray / Menu Bar native                                     |
-|   - Bảng điều khiển nhanh (Quick Pill) & Theme Studio                 |
-|   - Live Playground & Bộ gõ tắt (Snippet Manager)                     |
+|                PER-OS NATIVE UI & CONTROL CENTER                      |
+|   1 lõi Rust dùng chung — 3 bộ giao diện bản địa gọn, chuẩn từng OS:  |
+|   - macOS:   Apple HIG (Vibrancy, Menu Bar Popover, Native Controls)  |
+|   - Windows: Fluent Design 2 (Mica/Acrylic, System Tray Flyout)       |
+|   - Ubuntu:  GTK4 / Libadwaita (HeaderBar, GNOME Top Bar Indicator)   |
 +-----------------------------------+-----------------------------------+
                                     | IPC (Tauri Commands & Events)
 +-----------------------------------v-----------------------------------+
