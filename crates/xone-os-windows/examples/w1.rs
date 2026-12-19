@@ -421,14 +421,36 @@ mod win {
             }
         }
         sleep(Duration::from_millis(400));
-        match clipboard_text() {
-            Some(t) if t == CLIP_SENTINEL => "<KHÔNG CHÉP ĐƯỢC TỪ Ô>".to_string(),
+        let text = match clipboard_text() {
+            Some(t) if t == CLIP_SENTINEL => return "<KHÔNG CHÉP ĐƯỢC TỪ Ô>".to_string(),
             Some(t) => t,
             None => String::new(),
+        };
+        if mode == "console" {
+            // Bỏ vùng chọn, lấy phần sau dấu nhắc '>' ở dòng cuối có chữ.
+            tap(VK_ESCAPE, Duration::from_millis(30));
+            let last = text
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            return last
+                .rsplit_once('>')
+                .map(|(_, r)| r)
+                .unwrap_or(last)
+                .trim_end()
+                .to_string();
         }
+        text
     }
 
     fn clear_field(mode: &str) {
+        if mode == "console" {
+            // Esc xoá dòng lệnh đang gõ trong cmd/PowerShell. Không bao giờ bấm Enter.
+            tap(VK_ESCAPE, Duration::from_millis(30));
+            sleep(Duration::from_millis(300));
+            return;
+        }
         chord(VK_CONTROL, b'A' as u16);
         tap(VK_DELETE, Duration::from_millis(30));
         if mode.starts_with("excel") {

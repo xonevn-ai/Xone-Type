@@ -101,8 +101,40 @@ const TERMINAL_OR_EDITOR_IDS: &[&str] = &[
     "ai.opencode.desktop",
 ];
 
+/// Windows: mã ứng dụng là tên tệp chạy chữ thường (`xone-os-windows`).
+const WINDOWS_TERMINAL_OR_EDITOR_EXES: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "conhost.exe",
+    "openconsole.exe",
+    "windowsterminal.exe",
+    "wezterm-gui.exe",
+    "alacritty.exe",
+    "code.exe",
+    "code - insiders.exe",
+    "cursor.exe",
+    "antigravity.exe",
+    "windsurf.exe",
+    "zed.exe",
+    "sublime_text.exe",
+    "gvim.exe",
+    "devenv.exe",
+    "idea64.exe",
+    "pycharm64.exe",
+    "webstorm64.exe",
+    "clion64.exe",
+    "rider64.exe",
+    "goland64.exe",
+    "phpstorm64.exe",
+    "rubymine64.exe",
+    "datagrip64.exe",
+    "studio64.exe",
+];
+
 pub fn is_terminal_or_editor(app_id: &str) -> bool {
-    if TERMINAL_OR_EDITOR_IDS.contains(&app_id) {
+    if TERMINAL_OR_EDITOR_IDS.contains(&app_id) || WINDOWS_TERMINAL_OR_EDITOR_EXES.contains(&app_id)
+    {
         return true;
     }
     app_id.starts_with("com.jetbrains.")
@@ -496,6 +528,20 @@ mod tests {
             }
             SessionAction::ToggledEnabled(_) | SessionAction::OpenEmojiPicker => {}
         }
+    }
+
+    #[test]
+    fn windows_terminals_and_editors_are_recognised() {
+        for id in [
+            "cmd.exe",
+            "powershell.exe",
+            "windowsterminal.exe",
+            "code.exe",
+        ] {
+            assert!(is_terminal_or_editor(id), "{id}");
+        }
+        assert!(!is_terminal_or_editor("notepad.exe"));
+        assert!(!is_terminal_or_editor("chrome.exe"));
     }
 
     #[test]
