@@ -17,6 +17,7 @@
 - Mọi chữ đưa ra là Unicode NFC.
 - `enabled = false`: không lưu phím nào. Xoá bộ đệm bằng `zeroize`. Kiểu chứa phím không có `Debug`.
 - Không chép mã từ OpenKey, ibus-bamboo, fcitx5-lotus, VnKey (GPL-3.0).
+- `compose < 10 µs`, bản release.
 - Mỗi task kết thúc với `cargo test --workspace`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` đều sạch.
 - Nhánh `feat/core-v2`, tách từ `docs/adr-kien-truc`. Không push.
 
@@ -84,7 +85,7 @@ CHỈ SAU qu   ych ynh yp yt
 `ă` đứng một mình là Plausible, không Valid.
 
 **Luật phân loại:**
-- Valid = có cách tách âm đầu + vần khớp bảng và đủ điều kiện: `k gh ngh` chỉ trước `e ê i y`; `c ng` không trước `e ê i y`; `g` không trước `e ê y`; `yê…` chỉ sau âm đầu rỗng hoặc `qu`; vần kết thúc `c ch k p t` phải có sắc hoặc nặng.
+- Valid = có cách tách âm đầu + vần khớp bảng và đủ điều kiện: `k gh ngh` chỉ trước `e ê i y`; `c ng` không trước `e ê i y`; `g` không trước `e ê y`; `gi` không trước vần bắt đầu bằng `i`; `qu` không trước vần bắt đầu bằng `u`, `ư`; `yê…` chỉ sau âm đầu rỗng hoặc `qu`; vần kết thúc `c ch k p t` phải có sắc hoặc nặng.
 - Plausible = chưa Valid nhưng thêm chữ, thêm dấu phụ hoặc thêm thanh thì Valid. Dấu phụ và thanh **đã có** phải tương thích; riêng `uơ`, `ưo`, `ươ` được coi là tiền tố của nhóm `ươ…`.
 - `đ` đứng đầu, không nguyên âm, theo sau chỉ là phụ âm: Valid.
 - Còn lại Invalid.
@@ -121,9 +122,9 @@ pub fn compose(strokes: &[char], cfg: &EngineConfig) -> Composed;
 ```
 
 **Thuật toán** — duyệt từng phím:
-1. Đang khoá: nối nguyên phím.
-2. Phím thanh, khi đã có nguyên âm: thanh đang có trùng phím này → bỏ thanh, nối nguyên phím, khoá. `z` khi chưa có thanh → chữ thường. Còn lại đặt thử; nếu `classify` ra Invalid thì coi là chữ thường.
-3. Phím dấu phụ (`a e o w`, và `d` khi chữ đầu là `d/đ`): cùng cách làm, lặp lại thì bỏ dấu, nối nguyên phím, khoá. Thử nguyên âm từ phải sang trái, lấy chữ đầu tiên không ra Invalid (`muaw`→`mưa`, `quaw`→`quă`). `w` trên `uo` gắn móc cả hai và lặp lại thì bỏ cả hai. `w` không có nguyên âm nào để gắn → thành `ư`; lặp lại thì thành `w`.
+1. Đang khoá (`Reverted`): phím dấu phụ luôn nối nguyên phím; phím thanh vẫn có tác dụng (để xử lý từ mượn có `oo` như `sooocs`→`soóc`) nếu các chữ hiện có cộng thanh đó là Valid hoặc Plausible, ngược lại nối nguyên phím.
+2. Phím thanh, khi đã có nguyên âm: thanh đang có trùng phím này **và phím ngay trước cùng phím này** (không kể hoa/thường) → bỏ thanh, nối nguyên phím, khoá; nếu không liền nhau thì là chữ thường. `z` khi chưa có thanh → chữ thường. Còn lại đặt thử; nếu `classify` ra Invalid thì coi là chữ thường.
+3. Phím dấu phụ (`a e o w`, và `d` khi chữ đầu là `d/đ`): cùng cách làm, lặp lại **khi hai phím liền nhau** thì bỏ dấu, nối nguyên phím, khoá; không liền nhau thì coi là chữ thường. Thử nguyên âm từ phải sang trái, lấy chữ đầu tiên không ra Invalid (`muaw`→`mưa`, `quaw`→`quă`). `w` trên `uo` gắn móc cả hai và lặp lại (liền nhau) thì bỏ cả hai; chỉ đặt lại `explicit_u_horn = false` khi `u` chưa có móc. `w` không có nguyên âm nào để gắn → thành `ư`; lặp lại (liền nhau) thì thành `w`.
 4. Còn lại: nối chữ.
 
 Trước khi phân loại, chuẩn hoá cụm `uo` có móc (không tính `u` của `qu`): có âm cuối hoặc `i/u` theo sau → `ươ`; vần mở → `uơ`, trừ khi người dùng tự gõ `w` riêng cho `u`.
@@ -288,7 +289,8 @@ Không có danh sách 7.000 âm tiết nào tìm được kèm giấy phép phù
 - [ ] **Step 1: Viết test:**
 
 ```rust
-fn every_table_syllable_roundtrips() // mọi âm đầu × vần × thanh Valid; Telex và VNI;
+fn every_table_syllable_roundtrips() // mọi âm đầu × vần × thanh Valid (trừ gi+i…, qu+u…/ư…);
+                                     // gõ vần oong, ooc bằng ooo; Telex và VNI;
                                      // Modern và Traditional; dấu sát nguyên âm và dấu cuối từ
 fn real_syllables_roundtrip()        // mọi dòng vi_syllables.txt, cùng các cách gõ
 fn english_words_survive()           // type_keys(w + " ") == w + " ", trừ từ trong vietnamese_wins.txt
