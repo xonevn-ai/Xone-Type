@@ -4,10 +4,11 @@ interface RowProps {
   title: string;
   description?: string;
   htmlFor?: string;
+  leading?: ReactNode;
   control: ReactNode;
 }
 
-export function Row({ title, description, htmlFor, control }: RowProps) {
+export function Row({ title, description, htmlFor, leading, control }: RowProps) {
   return (
     <div
       style={{
@@ -16,6 +17,7 @@ export function Row({ title, description, htmlFor, control }: RowProps) {
       }}
       className="settings-row flex items-center justify-between gap-4"
     >
+      {leading && <div className="shrink-0 flex items-center">{leading}</div>}
       <div className="min-w-0 flex-1">
         {htmlFor ? (
           <label
