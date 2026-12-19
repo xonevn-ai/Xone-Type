@@ -34,6 +34,26 @@ pub enum IpcRequest {
         v: u32,
         active: bool,
     },
+    /// Đánh dấu ô Gõ thử đang mở để bảng emoji biết có thể chèn trực tiếp vào đó.
+    SetTrypadActive {
+        v: u32,
+        active: bool,
+    },
+    /// Mở bảng chọn emoji và ký hiệu.
+    OpenPicker {
+        v: u32,
+        from_trypad: bool,
+    },
+    /// Yêu cầu agent chèn một biểu tượng hợp lệ từ danh mục `xone-symbols` (không nhận chuỗi tuỳ ý).
+    InsertSymbol {
+        v: u32,
+        symbol_id: String,
+        skin_tone: u8,
+    },
+    /// Báo bảng chọn đã đóng bằng Esc để trả tiêu điểm về ứng dụng cũ.
+    DismissPicker {
+        v: u32,
+    },
 }
 
 impl IpcRequest {
@@ -43,7 +63,11 @@ impl IpcRequest {
             | Self::ReloadConfig { v }
             | Self::GetStatus { v }
             | Self::SetEnabled { v, .. }
-            | Self::SetRawEntry { v, .. } => *v,
+            | Self::SetRawEntry { v, .. }
+            | Self::SetTrypadActive { v, .. }
+            | Self::OpenPicker { v, .. }
+            | Self::InsertSymbol { v, .. }
+            | Self::DismissPicker { v } => *v,
         }
     }
 }
@@ -71,6 +95,7 @@ pub enum IpcMessage {
     HelloAck { v: u32, protocol: u32 },
     Status { v: u32, status: AgentStatus },
     StatusChanged { v: u32, status: AgentStatus },
+    OpenPicker { v: u32, has_target: bool },
     Error { v: u32, message: String },
 }
 
@@ -313,6 +338,57 @@ pub mod unix {
             _ => Err(IpcError::UnsupportedVersion(0)),
         }
     }
+
+    pub fn set_trypad_active(path: &Path, active: bool) -> Result<(), IpcError> {
+        match send_request(
+            path,
+            &IpcRequest::SetTrypadActive {
+                v: IPC_VERSION,
+                active,
+            },
+        )? {
+            IpcMessage::Ok { .. } => Ok(()),
+            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
+            _ => Err(IpcError::UnsupportedVersion(0)),
+        }
+    }
+
+    pub fn open_picker(path: &Path, from_trypad: bool) -> Result<(), IpcError> {
+        match send_request(
+            path,
+            &IpcRequest::OpenPicker {
+                v: IPC_VERSION,
+                from_trypad,
+            },
+        )? {
+            IpcMessage::Ok { .. } => Ok(()),
+            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
+            _ => Err(IpcError::UnsupportedVersion(0)),
+        }
+    }
+
+    pub fn insert_symbol(path: &Path, symbol_id: &str, skin_tone: u8) -> Result<(), IpcError> {
+        match send_request(
+            path,
+            &IpcRequest::InsertSymbol {
+                v: IPC_VERSION,
+                symbol_id: symbol_id.to_string(),
+                skin_tone,
+            },
+        )? {
+            IpcMessage::Ok { .. } => Ok(()),
+            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
+            _ => Err(IpcError::UnsupportedVersion(0)),
+        }
+    }
+
+    pub fn dismiss_picker(path: &Path) -> Result<(), IpcError> {
+        match send_request(path, &IpcRequest::DismissPicker { v: IPC_VERSION })? {
+            IpcMessage::Ok { .. } => Ok(()),
+            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
+            _ => Err(IpcError::UnsupportedVersion(0)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -334,6 +410,20 @@ mod tests {
                 v: IPC_VERSION,
                 active: true,
             },
+            IpcRequest::SetTrypadActive {
+                v: IPC_VERSION,
+                active: true,
+            },
+            IpcRequest::OpenPicker {
+                v: IPC_VERSION,
+                from_trypad: false,
+            },
+            IpcRequest::InsertSymbol {
+                v: IPC_VERSION,
+                symbol_id: "u_2764_fe0f".into(),
+                skin_tone: 0,
+            },
+            IpcRequest::DismissPicker { v: IPC_VERSION },
         ];
 
         let mut request_cmds = Vec::new();
@@ -343,7 +433,17 @@ mod tests {
             assert_eq!(obj.get("v").and_then(|v| v.as_u64()), Some(1));
             let cmd = obj.get("cmd").and_then(|v| v.as_str()).unwrap();
             request_cmds.push(cmd.to_string());
-            for forbidden in ["key", "word", "trigger", "expansion", "snippets", "buffer"] {
+            for forbidden in [
+                "key",
+                "word",
+                "trigger",
+                "expansion",
+                "snippets",
+                "buffer",
+                "text",
+                "glyph",
+                "insert",
+            ] {
                 assert!(
                     !obj.contains_key(forbidden),
                     "không được chứa trường {forbidden}"
@@ -357,7 +457,11 @@ mod tests {
                 "reload_config",
                 "get_status",
                 "set_enabled",
-                "set_raw_entry"
+                "set_raw_entry",
+                "set_trypad_active",
+                "open_picker",
+                "insert_symbol",
+                "dismiss_picker",
             ]
         );
 
@@ -385,6 +489,10 @@ mod tests {
                 v: IPC_VERSION,
                 status,
             },
+            IpcMessage::OpenPicker {
+                v: IPC_VERSION,
+                has_target: true,
+            },
             IpcMessage::Error {
                 v: IPC_VERSION,
                 message: "lỗi".into(),
@@ -401,7 +509,14 @@ mod tests {
         }
         assert_eq!(
             kinds,
-            vec!["ok", "hello_ack", "status", "status_changed", "error"]
+            vec![
+                "ok",
+                "hello_ack",
+                "status",
+                "status_changed",
+                "open_picker",
+                "error"
+            ]
         );
     }
 
@@ -468,9 +583,12 @@ mod tests {
                             autostart_pending_approval: false,
                         },
                     },
-                    IpcRequest::ReloadConfig { .. } | IpcRequest::SetRawEntry { .. } => {
-                        IpcMessage::Ok { v: IPC_VERSION }
-                    }
+                    IpcRequest::ReloadConfig { .. }
+                    | IpcRequest::SetRawEntry { .. }
+                    | IpcRequest::SetTrypadActive { .. }
+                    | IpcRequest::OpenPicker { .. }
+                    | IpcRequest::InsertSymbol { .. }
+                    | IpcRequest::DismissPicker { .. } => IpcMessage::Ok { v: IPC_VERSION },
                 };
                 write_json_line(&mut writer, &resp).unwrap();
             }

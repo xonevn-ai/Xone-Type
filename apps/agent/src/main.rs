@@ -327,6 +327,10 @@ mod desktop {
                         }
                     }
                 }
+                IpcRequest::SetTrypadActive { .. }
+                | IpcRequest::OpenPicker { .. }
+                | IpcRequest::InsertSymbol { .. }
+                | IpcRequest::DismissPicker { .. } => IpcMessage::Ok { v: IPC_VERSION },
             };
 
             if xone_ipc::write_json_line(&mut writer, &resp).is_err() {
@@ -373,6 +377,7 @@ mod desktop {
             toggle_shortcut: sc,
             esc_restore,
             remember_app_state,
+            ..Default::default()
         }
     }
 
@@ -837,6 +842,7 @@ mod desktop {
                             !is_keyboard_layout_active(),
                         );
                     }
+                    TapNotice::OpenEmojiPicker => {}
                 },
                 AgentWakeup::IpcReloadConfig(reply) => {
                     let res = self.reload_from_disk();

@@ -79,6 +79,28 @@ pub enum ToggleShortcut {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PickerShortcut {
+    #[default]
+    CtrlAltE,
+    CtrlShiftE,
+    Disabled,
+}
+
+pub const MAX_RECENT_SYMBOLS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentSymbolConfig {
+    pub symbol_id: String,
+    #[serde(default = "default_one")]
+    pub count: u32,
+}
+
+fn default_one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum WordWinnerConfig {
     #[default]
@@ -140,13 +162,17 @@ pub struct AppConfig {
     pub quick_consonant_end: bool,
     pub auto_restore_english: bool,
     pub enable_macros: bool,
+    pub enable_emoji_shortcodes: bool,
     pub autostart: bool,
     pub toggle_shortcut: ToggleShortcut,
+    pub picker_shortcut: PickerShortcut,
     pub esc_restore: bool,
     pub remember_app_state: bool,
+    pub emoji_skin_tone: u8,
     pub snippets: Vec<SnippetConfig>,
     pub word_exceptions: Vec<WordExceptionConfig>,
     pub app_states: Vec<AppStateConfig>,
+    pub recent_symbols: Vec<RecentSymbolConfig>,
 }
 
 fn default_true() -> bool {
@@ -165,13 +191,17 @@ impl Default for AppConfig {
             quick_consonant_end: eng.quick_consonant_end,
             auto_restore_english: eng.auto_restore_english,
             enable_macros: eng.enable_macros,
+            enable_emoji_shortcodes: eng.enable_emoji_shortcodes,
             autostart: false,
             toggle_shortcut: ToggleShortcut::default(),
+            picker_shortcut: PickerShortcut::default(),
             esc_restore: true,
             remember_app_state: false,
+            emoji_skin_tone: 0,
             snippets: Vec::new(),
             word_exceptions: Vec::new(),
             app_states: Vec::new(),
+            recent_symbols: Vec::new(),
         }
     }
 }
@@ -186,6 +216,7 @@ impl AppConfig {
             quick_consonant_end: self.quick_consonant_end,
             auto_restore_english: self.auto_restore_english,
             enable_macros: self.enable_macros,
+            enable_emoji_shortcodes: self.enable_emoji_shortcodes,
         }
     }
 
@@ -197,6 +228,31 @@ impl AppConfig {
         self.quick_consonant_end = cfg.quick_consonant_end;
         self.auto_restore_english = cfg.auto_restore_english;
         self.enable_macros = cfg.enable_macros;
+        self.enable_emoji_shortcodes = cfg.enable_emoji_shortcodes;
+    }
+
+    /// Ghi nhận 1 lần chèn biểu tượng vào nhóm Hay dùng (tối đa 32 mục, không lưu tên/ký tự tự do).
+    pub fn record_recent_symbol(&mut self, symbol_id: &str) {
+        if let Some(pos) = self
+            .recent_symbols
+            .iter()
+            .position(|entry| entry.symbol_id == symbol_id)
+        {
+            let mut item = self.recent_symbols.remove(pos);
+            item.count = item.count.saturating_add(1);
+            self.recent_symbols.insert(0, item);
+        } else {
+            self.recent_symbols.insert(
+                0,
+                RecentSymbolConfig {
+                    symbol_id: symbol_id.to_string(),
+                    count: 1,
+                },
+            );
+            if self.recent_symbols.len() > MAX_RECENT_SYMBOLS {
+                self.recent_symbols.truncate(MAX_RECENT_SYMBOLS);
+            }
+        }
     }
 }
 
@@ -624,9 +680,28 @@ snippets = []
         assert_eq!(cfg.method, InputMethodConfig::Vni);
         assert_eq!(cfg.toggle_shortcut, ToggleShortcut::CtrlShift);
         assert!(cfg.esc_restore);
+        assert!(cfg.enable_emoji_shortcodes);
+        assert_eq!(cfg.picker_shortcut, PickerShortcut::CtrlAltE);
+        assert_eq!(cfg.emoji_skin_tone, 0);
         assert!(!cfg.remember_app_state);
         assert!(cfg.word_exceptions.is_empty());
         assert!(cfg.app_states.is_empty());
+        assert!(cfg.recent_symbols.is_empty());
+    }
+
+    #[test]
+    fn recent_symbols_caps_at_32_and_increments_count() {
+        let mut cfg = AppConfig::default();
+        for i in 0..40 {
+            cfg.record_recent_symbol(&format!("sym_{i}"));
+        }
+        assert_eq!(cfg.recent_symbols.len(), MAX_RECENT_SYMBOLS);
+        assert_eq!(cfg.recent_symbols[0].symbol_id, "sym_39");
+
+        cfg.record_recent_symbol("sym_20");
+        assert_eq!(cfg.recent_symbols.len(), MAX_RECENT_SYMBOLS);
+        assert_eq!(cfg.recent_symbols[0].symbol_id, "sym_20");
+        assert_eq!(cfg.recent_symbols[0].count, 2);
     }
 
     #[test]
