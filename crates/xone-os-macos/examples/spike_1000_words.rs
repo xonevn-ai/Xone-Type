@@ -26,6 +26,7 @@ mod macos_bench {
     use std::time::{Duration, Instant};
 
     use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
+    use xone_os_macos::benchmark::BENCHMARK_CORPUS as CORPUS;
     use xone_os_macos::permission::is_accessibility_trusted;
     use xone_os_macos::tap::MacOsTap;
 
@@ -173,215 +174,6 @@ mod macos_bench {
         unsafe { f(ns_string_cls, sel(c"stringWithUTF8String:"), cstr.as_ptr()) }
     }
 
-    struct WordCase {
-        raw: &'static str,
-        expected: &'static str,
-        ends_with_newline: bool,
-    }
-
-    const CORPUS: &[WordCase] = &[
-        WordCase {
-            raw: "tieengs",
-            expected: "tiếng",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "vieetj",
-            expected: "việt",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "nguowif",
-            expected: "người",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "thuowng",
-            expected: "thương",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "duwowng",
-            expected: "dương",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "quaan",
-            expected: "quân",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "gieengs",
-            expected: "giếng",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "dduowngf",
-            expected: "đường",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "hoaf",
-            expected: "hoà",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "thuys",
-            expected: "thuý",
-            ends_with_newline: true,
-        },
-        WordCase {
-            raw: "error",
-            expected: "error",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "windows",
-            expected: "windows",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "software",
-            expected: "software",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "system",
-            expected: "system",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "xonevn",
-            expected: "xone.vn",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "tieess\x08s",
-            expected: "tiế",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "vieetjj\x08j",
-            expected: "việt",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "thuowng\x08\x08f",
-            expected: "thườ",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "nguyeenx",
-            expected: "nguyễn",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "khuyur",
-            expected: "khuỷu",
-            ends_with_newline: true,
-        },
-        WordCase {
-            raw: "sooocs",
-            expected: "soóc",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "booongs",
-            expected: "boóng",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "xooong",
-            expected: "xoong",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "caay",
-            expected: "cây",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "bieern",
-            expected: "biển",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "nhaf",
-            expected: "nhà",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "cuwa",
-            expected: "cưa",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "mawts",
-            expected: "mắt",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "server",
-            expected: "server",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "param",
-            expected: "param",
-            ends_with_newline: true,
-        },
-        WordCase {
-            raw: "ddax",
-            expected: "đã",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "toot",
-            expected: "tôt",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "been",
-            expected: "bên",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "laau",
-            expected: "lâu",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "mowis",
-            expected: "mới",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "xanh",
-            expected: "xanh",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "trawngs",
-            expected: "trắng",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "vaang",
-            expected: "vâng",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "test",
-            expected: "test",
-            ends_with_newline: false,
-        },
-        WordCase {
-            raw: "macos",
-            expected: "macos",
-            ends_with_newline: true,
-        },
-    ];
-
     fn mac_keycode_for_ascii(ch: char) -> u16 {
         match ch.to_ascii_lowercase() {
             'a' => 0,
@@ -483,6 +275,18 @@ mod macos_bench {
     }
 
     pub fn run() {
+        if let Ok(out) = std::process::Command::new("pgrep")
+            .args(["-x", "xone-agent"])
+            .output()
+        {
+            if out.status.success() {
+                eprintln!(
+                    "LỖI: Tiến trình xone-agent đang chạy. Hãy thoát XONE Type trước khi chạy spike_1000_words để tránh hai CGEventTap xung đột."
+                );
+                std::process::exit(1);
+            }
+        }
+
         if !is_accessibility_trusted() {
             eprintln!(
                 "LỖI: Tiến trình hiện tại chưa được cấp quyền Accessibility.\n\

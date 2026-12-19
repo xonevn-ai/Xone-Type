@@ -49,3 +49,282 @@ pub mod stub {
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{MacOsTap, TapNotice};
+
+pub mod benchmark {
+    pub struct BenchmarkWord {
+        pub raw: &'static str,
+        pub expected: &'static str,
+        pub ends_with_newline: bool,
+    }
+
+    pub const BENCHMARK_CORPUS: &[BenchmarkWord] = &[
+        BenchmarkWord {
+            raw: "tieengs",
+            expected: "tiếng",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "vieetj",
+            expected: "việt",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "nguowif",
+            expected: "người",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "thuowng",
+            expected: "thương",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "duwowng",
+            expected: "dương",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "quaan",
+            expected: "quân",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "gieengs",
+            expected: "giếng",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "dduowngf",
+            expected: "đường",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "hoaf",
+            expected: "hoà",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "thuys",
+            expected: "thuý",
+            ends_with_newline: true,
+        },
+        BenchmarkWord {
+            raw: "error",
+            expected: "error",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "windows",
+            expected: "windows",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "software",
+            expected: "software",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "system",
+            expected: "system",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "xonevn",
+            expected: "xone.vn",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "tieengs\x08g",
+            expected: "tiếng",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "vieetjj\x08j",
+            expected: "việt",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "thuowng\x08\x08ngf",
+            expected: "thường",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "nguyeenx",
+            expected: "nguyễn",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "khuyur",
+            expected: "khuỷu",
+            ends_with_newline: true,
+        },
+        BenchmarkWord {
+            raw: "sooocs",
+            expected: "soóc",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "booongs",
+            expected: "boóng",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "xooong",
+            expected: "xoong",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "caay",
+            expected: "cây",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "bieern",
+            expected: "biển",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "nhaf",
+            expected: "nhà",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "cuwa",
+            expected: "cưa",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "mawts",
+            expected: "mắt",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "server",
+            expected: "server",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "param",
+            expected: "param",
+            ends_with_newline: true,
+        },
+        BenchmarkWord {
+            raw: "ddax",
+            expected: "đã",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "toot",
+            expected: "toot",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "been",
+            expected: "bên",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "laau",
+            expected: "lâu",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "mowis",
+            expected: "mới",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "xanh",
+            expected: "xanh",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "trawngs",
+            expected: "trắng",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "vaang",
+            expected: "vâng",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "test",
+            expected: "test",
+            ends_with_newline: false,
+        },
+        BenchmarkWord {
+            raw: "macos",
+            expected: "macos",
+            ends_with_newline: true,
+        },
+    ];
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
+        use xone_session::{Session, SessionAction, SessionEvent};
+
+        #[test]
+        fn benchmark_corpus_matches_session() {
+            let cfg = EngineConfig {
+                enabled: true,
+                method: InputMethod::Telex,
+                tone_style: ToneStyle::Modern,
+                quick_consonant_start: false,
+                quick_consonant_end: false,
+                auto_restore_english: true,
+                enable_macros: true,
+            };
+            let mut session = Session::new(cfg);
+            session.add_macro("xonevn", "xone.vn");
+
+            let mut actual = String::new();
+            let mut expected = String::new();
+
+            for item in BENCHMARK_CORPUS {
+                let mut feed = |ev: SessionEvent, ch: char| match session.handle(ev) {
+                    SessionAction::PassThrough => {
+                        if ch == '\x08' {
+                            actual.pop();
+                        } else {
+                            actual.push(ch);
+                        }
+                    }
+                    SessionAction::Replace {
+                        delete,
+                        insert,
+                        consume,
+                    } => {
+                        for _ in 0..delete {
+                            actual.pop();
+                        }
+                        actual.push_str(&insert);
+                        if !consume {
+                            actual.push(ch);
+                        }
+                    }
+                    SessionAction::ToggledEnabled(_) => {
+                        panic!("không mong đợi ToggledEnabled trong benchmark")
+                    }
+                };
+
+                for ch in item.raw.chars() {
+                    if ch == '\x08' {
+                        feed(SessionEvent::Backspace, ch);
+                    } else {
+                        feed(SessionEvent::Char(ch), ch);
+                    }
+                }
+                let boundary = if item.ends_with_newline { '\n' } else { ' ' };
+                feed(SessionEvent::Boundary(boundary), boundary);
+
+                expected.push_str(item.expected);
+                expected.push(boundary);
+            }
+
+            assert_eq!(actual, expected);
+        }
+    }
+}

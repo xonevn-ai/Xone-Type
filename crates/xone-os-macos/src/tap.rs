@@ -15,7 +15,7 @@ use xone_ime_core::EngineConfig;
 use xone_session::{Session, SessionAction, SessionEvent};
 
 use crate::ffi::{
-    cf_mach_port_create_run_loop_source, cf_mach_port_invalidate, cf_release,
+    cf_mach_port_create_run_loop_source, cf_mach_port_invalidate, cf_release, cf_retain,
     cf_run_loop_add_source, cf_run_loop_get_current, cf_run_loop_run, cf_run_loop_stop,
     cg_event_get_flags, cg_event_tap_create, cg_event_tap_enable, CfMachPortRef, CfRunLoopRef,
     CgEventMask, CgEventRef, CgEventTapProxy, K_CF_RUN_LOOP_COMMON_MODES, K_CG_EVENT_FLAGS_CHANGED,
@@ -264,6 +264,9 @@ impl MacOsTap {
 
                 unsafe {
                     let rl = cf_run_loop_get_current();
+                    // Giữ thêm 1 tham chiếu cho `SharedState` để `drop` dùng an toàn sau khi luồng thoát.
+                    cf_retain(port);
+                    cf_retain(rl);
                     shared_thread.tap_port.store(port, Ordering::Release);
                     shared_thread.run_loop.store(rl, Ordering::Release);
                     cf_run_loop_add_source(rl, source, K_CF_RUN_LOOP_COMMON_MODES);
@@ -361,6 +364,14 @@ impl Drop for MacOsTap {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+        let port = self.shared.tap_port.swap(null_mut(), Ordering::AcqRel) as CfMachPortRef;
+        if !port.is_null() {
+            unsafe { cf_release(port) };
+        }
+        let rl = self.shared.run_loop.swap(null_mut(), Ordering::AcqRel) as CfRunLoopRef;
+        if !rl.is_null() {
+            unsafe { cf_release(rl) };
+        }
         let addr = self.raw_ptr_addr.swap(0, Ordering::AcqRel);
         if addr != 0 {
             unsafe {
@@ -391,5 +402,50 @@ mod tests {
             recovered.handle(SessionEvent::Char('a')),
             SessionAction::PassThrough
         ));
+    }
+
+    #[test]
+    fn drop_after_tap_thread_exits_releases_retained_refs_safely() {
+        let shared = Arc::new(SharedState {
+            session: Mutex::new(Session::new(EngineConfig::default())),
+            latencies_ns: Mutex::new(Vec::new()),
+            timeout_history: Mutex::new(Vec::new()),
+            tap_port: AtomicPtr::new(null_mut()),
+            run_loop: AtomicPtr::new(null_mut()),
+            trusted: AtomicBool::new(true),
+            disabled_by_timeout: AtomicBool::new(false),
+            on_notice: Box::new(|_| {}),
+        });
+        let raw_addr = Arc::into_raw(Arc::clone(&shared)) as usize;
+        let (tx_ready, rx_ready) = mpsc::channel::<()>();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_t = Arc::clone(&exited);
+        let shared_t = Arc::clone(&shared);
+
+        let handle = thread::spawn(move || {
+            unsafe {
+                let rl = cf_run_loop_get_current();
+                cf_retain(rl);
+                shared_t.run_loop.store(rl, Ordering::Release);
+                // Mô phỏng luồng tự dừng và thoát trước khi `MacOsTap::drop` chạy.
+                cf_run_loop_stop(rl);
+            }
+            exited_t.store(true, Ordering::Release);
+            let _ = tx_ready.send(());
+        });
+
+        rx_ready.recv().unwrap();
+        while !exited.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+
+        let tap = MacOsTap {
+            shared: Arc::clone(&shared),
+            raw_ptr_addr: AtomicUsize::new(raw_addr),
+            thread: Some(handle),
+        };
+        assert!(!shared.run_loop.load(Ordering::Acquire).is_null());
+        drop(tap);
+        assert!(shared.run_loop.load(Ordering::Acquire).is_null());
     }
 }

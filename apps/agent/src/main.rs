@@ -173,18 +173,21 @@ mod desktop {
                 self.try_start_tap();
             }
 
-            if secure != self.last_secure {
-                self.last_secure = secure;
+            let transition = super::evaluate_system_state(
+                &mut self.last_trusted,
+                &mut self.last_secure,
+                trusted,
+                secure,
+            );
+
+            if transition.secure_changed {
                 if let Some(tap) = &self.tap {
                     tap.set_secure_input(secure);
                 }
             }
 
-            if trusted != self.last_trusted || secure != self.last_secure {
-                self.last_trusted = trusted;
+            if transition.menu_needs_sync {
                 self.sync_menu_and_icon(trusted, secure);
-            } else if !trusted {
-                self.sync_menu_and_icon(false, secure);
             }
         }
     }
@@ -386,7 +389,83 @@ mod desktop {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SystemStateTransition {
+    secure_changed: bool,
+    menu_needs_sync: bool,
+}
+
+fn evaluate_system_state(
+    last_trusted: &mut bool,
+    last_secure: &mut bool,
+    trusted: bool,
+    secure: bool,
+) -> SystemStateTransition {
+    let trusted_changed = trusted != *last_trusted;
+    let secure_changed = secure != *last_secure;
+    *last_trusted = trusted;
+    *last_secure = secure;
+    SystemStateTransition {
+        secure_changed,
+        menu_needs_sync: trusted_changed || secure_changed || !trusted,
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() {
     desktop::run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secure_input_change_syncs_menu_and_tap() {
+        let mut last_trusted = true;
+        let mut last_secure = false;
+
+        let t1 = evaluate_system_state(&mut last_trusted, &mut last_secure, true, true);
+        assert_eq!(
+            t1,
+            SystemStateTransition {
+                secure_changed: true,
+                menu_needs_sync: true,
+            }
+        );
+        assert!(last_secure);
+
+        let t2 = evaluate_system_state(&mut last_trusted, &mut last_secure, true, true);
+        assert_eq!(
+            t2,
+            SystemStateTransition {
+                secure_changed: false,
+                menu_needs_sync: false,
+            }
+        );
+
+        let t3 = evaluate_system_state(&mut last_trusted, &mut last_secure, true, false);
+        assert_eq!(
+            t3,
+            SystemStateTransition {
+                secure_changed: true,
+                menu_needs_sync: true,
+            }
+        );
+        assert!(!last_secure);
+    }
+
+    #[test]
+    fn untrusted_always_keeps_menu_synced() {
+        let mut last_trusted = false;
+        let mut last_secure = false;
+        let t = evaluate_system_state(&mut last_trusted, &mut last_secure, false, false);
+        assert_eq!(
+            t,
+            SystemStateTransition {
+                secure_changed: false,
+                menu_needs_sync: true,
+            }
+        );
+    }
 }

@@ -47,6 +47,8 @@ extern "C" {
     #[link_name = "kCFRunLoopCommonModes"]
     pub static K_CF_RUN_LOOP_COMMON_MODES: CfStringRef;
 
+    #[link_name = "CFRetain"]
+    pub fn cf_retain(cf: CfTypeRef) -> CfTypeRef;
     #[link_name = "CFRelease"]
     pub fn cf_release(cf: CfTypeRef);
     #[link_name = "CFMachPortCreateRunLoopSource"]
