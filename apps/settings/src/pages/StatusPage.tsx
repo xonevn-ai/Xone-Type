@@ -1,11 +1,13 @@
 import { RefreshCw } from 'lucide-react';
-import type { EngineConfigState, RuntimeStatus, SystemPaneKey } from '../bridge/types';
+import type { EngineConfigState, OsKind, RuntimeStatus, SystemPaneKey } from '../bridge/types';
 import { Button } from '../ui/Button';
 import { Group } from '../ui/Group';
 import { Row } from '../ui/Row';
 
 interface StatusPageProps {
   config: EngineConfigState;
+  /** Quyền Trợ năng và Secure Input chỉ có trên macOS. */
+  os?: OsKind;
   status: RuntimeStatus;
   onRefresh: () => Promise<void>;
   onReenableAgent: () => Promise<void>;
@@ -41,6 +43,7 @@ function StatusText({ ok, label }: { ok: boolean; label: string }) {
 
 export function StatusPage({
   config,
+  os = 'macos',
   status,
   onRefresh,
   onReenableAgent,
@@ -74,57 +77,63 @@ export function StatusPage({
             />
           }
         />
-        <Row
-          title="Quyền Trợ năng (Accessibility)"
-          description={
-            !status.agent_running
-              ? unknownText
-              : status.accessibility_trusted
-                ? 'Đã được cấp quyền nhận và chèn phím.'
-                : 'Chưa có quyền Trợ năng nên bộ gõ chưa thể hoạt động.'
-          }
-          control={
-            !status.agent_running ? (
-              unknown
-            ) : status.accessibility_trusted ? (
-              <StatusText ok label="Đã cấp" />
-            ) : (
-              <div className="flex items-center gap-2">
-                <StatusText ok={false} label="Thiếu quyền" />
-                <Button variant="primary" onClick={() => void onOpenPane('accessibility')}>
-                  Mở Trợ năng
-                </Button>
-              </div>
-            )
-          }
-        />
-        <Row
-          title="Nhập liệu bảo mật (Secure Input)"
-          description={
-            !status.agent_running
-              ? unknownText
-              : status.secure_input
-              ? 'Một ô mật khẩu hoặc ứng dụng bảo mật đang giữ quyền nhập; XONE Type tự tạm dừng để bảo vệ nội dung của bạn.'
-              : 'Không có ứng dụng nào chặn nhập liệu bảo mật.'
-          }
-          control={
-            !status.agent_running ? (
-              unknown
-            ) : (
-              <StatusText
-                ok={!status.secure_input}
-                label={status.secure_input ? 'Đang tạm dừng' : 'Bình thường'}
-              />
-            )
-          }
-        />
+        {os === 'macos' && (
+          <>
+          <Row
+            title="Quyền Trợ năng (Accessibility)"
+            description={
+              !status.agent_running
+                ? unknownText
+                : status.accessibility_trusted
+                  ? 'Đã được cấp quyền nhận và chèn phím.'
+                  : 'Chưa có quyền Trợ năng nên bộ gõ chưa thể hoạt động.'
+            }
+            control={
+              !status.agent_running ? (
+                unknown
+              ) : status.accessibility_trusted ? (
+                <StatusText ok label="Đã cấp" />
+              ) : (
+                <div className="flex items-center gap-2">
+                  <StatusText ok={false} label="Thiếu quyền" />
+                  <Button variant="primary" onClick={() => void onOpenPane('accessibility')}>
+                    Mở Trợ năng
+                  </Button>
+                </div>
+              )
+            }
+          />
+          <Row
+            title="Nhập liệu bảo mật (Secure Input)"
+            description={
+              !status.agent_running
+                ? unknownText
+                : status.secure_input
+                ? 'Một ô mật khẩu hoặc ứng dụng bảo mật đang giữ quyền nhập; XONE Type tự tạm dừng để bảo vệ nội dung của bạn.'
+                : 'Không có ứng dụng nào chặn nhập liệu bảo mật.'
+            }
+            control={
+              !status.agent_running ? (
+                unknown
+              ) : (
+                <StatusText
+                  ok={!status.secure_input}
+                  label={status.secure_input ? 'Đang tạm dừng' : 'Bình thường'}
+                />
+              )
+            }
+          />
+          </>
+        )}
         <Row
           title="Nguồn nhập bàn phím"
           description={
             !status.agent_running
               ? unknownText
               : status.external_ime
-              ? 'macOS đang dùng bộ gõ khác. Hãy chọn bàn phím ABC để dùng XONE Type.'
+              ? os === 'windows'
+                ? 'Windows đang dùng bộ gõ khác (Vietnamese Telex hoặc bộ gõ Trung/Nhật/Hàn); XONE Type tạm dừng. Hãy chọn bàn phím ENG để dùng XONE Type.'
+                : 'macOS đang dùng bộ gõ khác. Hãy chọn bàn phím ABC để dùng XONE Type.'
               : 'Đang dùng bố cục bàn phím chuẩn.'
           }
           control={
@@ -151,7 +160,9 @@ export function StatusPage({
                 ? 'macOS đã tạm gỡ bộ lọc vì phản hồi quá giờ nhiều lần liên tiếp.'
                 : filterActive
                   ? 'Hoạt động ổn định.'
-                  : 'Chưa hoạt động vì thiếu quyền Trợ năng.'
+                  : os === 'macos'
+                    ? 'Chưa hoạt động vì thiếu quyền Trợ năng.'
+                    : 'Chưa hoạt động.'
           }
           control={
             !status.agent_running ? (

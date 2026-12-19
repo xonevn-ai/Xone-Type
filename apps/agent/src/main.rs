@@ -17,7 +17,6 @@ mod desktop {
     use std::collections::HashMap;
     use std::io::BufReader;
     use std::path::PathBuf;
-    #[cfg(target_os = "macos")]
     use std::process::Command;
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
@@ -66,8 +65,8 @@ mod desktop {
 
     #[cfg(target_os = "windows")]
     use xone_os_windows::compat::{
-        frontmost_app, is_keyboard_layout_active, open_keyboard_settings, TapNotice,
-        WindowsTap as MacOsTap,
+        autostart_pending_approval, autostart_state, frontmost_app, is_keyboard_layout_active,
+        open_keyboard_settings, set_autostart, TapNotice, WindowsTap as MacOsTap,
     };
 
     use crate::icon::{build_tray_icon, TrayBadge};
@@ -105,15 +104,15 @@ mod desktop {
     fn open_keyboard_settings() {}
     #[cfg(not(target_os = "macos"))]
     fn register_input_source_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn autostart_state() -> Option<bool> {
         None
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn autostart_pending_approval() -> bool {
         false
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn set_autostart(_enabled: bool) -> Result<bool, String> {
         Err("Chưa hỗ trợ autostart trên hệ điều hành này".into())
     }
@@ -519,7 +518,6 @@ mod desktop {
     }
 
     /// Khởi động tiến trình con và thu dọn khi nó thoát, không để lại tiến trình zombie.
-    #[cfg(target_os = "macos")]
     fn spawn_and_reap(cmd: &mut Command) {
         if let Ok(mut child) = cmd.spawn() {
             thread::spawn(move || {
@@ -594,7 +592,19 @@ mod desktop {
         Ok(())
     }
 
+    /// Windows: cửa sổ Cài đặt là `xone-settings.exe` đặt cạnh `xone-agent.exe`.
+    #[cfg(target_os = "windows")]
+    fn settings_exe() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let path = exe.parent()?.join("xone-settings.exe");
+        path.exists().then_some(path)
+    }
+
     fn open_settings_window() {
+        #[cfg(target_os = "windows")]
+        if let Some(exe) = settings_exe() {
+            spawn_and_reap(&mut Command::new(exe));
+        }
         #[cfg(target_os = "macos")]
         {
             if let Ok(exe) = std::env::current_exe() {
@@ -1426,11 +1436,15 @@ mod desktop {
 
         let menu = Menu::new();
         let _ = menu.append(&item_enabled);
-        // Windows chưa có bảng emoji, cửa sổ Cài đặt (mốc C), quyền Trợ năng và Secure Input:
-        // ẩn đi thay vì để nút bấm không chạy.
+        // Windows: bảng emoji (mốc C3) chưa có; Cài đặt chỉ hiện khi có xone-settings.exe cạnh agent.
+        // Ẩn đi thay vì để nút bấm không chạy.
         #[cfg(target_os = "macos")]
         {
             let _ = menu.append(&item_emoji_picker);
+            let _ = menu.append(&item_settings);
+        }
+        #[cfg(target_os = "windows")]
+        if settings_exe().is_some() {
             let _ = menu.append(&item_settings);
         }
         let _ = menu.append(&PredefinedMenuItem::separator());

@@ -145,6 +145,85 @@ pub fn taskbar_uses_light_theme() -> bool {
     rc == 0 && data == 1
 }
 
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "XONE Type";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Lệnh khởi động ghi trong khoá Run: đường dẫn tệp chạy hiện tại, có ngoặc kép.
+fn autostart_command() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(format!("\"{}\"", exe.display()))
+}
+
+/// Đọc giá trị trong `HKCU\...\Run`. `Some(true)` khi có mục XONE Type trỏ đúng tệp đang chạy.
+pub fn autostart_state() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key = wide(RUN_KEY);
+    let value = wide(RUN_VALUE);
+    let mut buf = [0u16; 1024];
+    let mut len = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: chuỗi kết thúc bằng 0; bộ đệm cục bộ đúng kích thước ghi trong `len`.
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Some(false);
+    }
+    let n = (len as usize / 2).saturating_sub(1);
+    let stored = String::from_utf16_lossy(&buf[..n]);
+    Some(autostart_command().is_ok_and(|cmd| cmd.eq_ignore_ascii_case(&stored)))
+}
+
+/// Windows không có bước duyệt như mục Đăng nhập của macOS.
+pub fn autostart_pending_approval() -> bool {
+    false
+}
+
+/// Bật/tắt khởi động cùng Windows cho người dùng hiện tại (không cần quyền admin).
+pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+    use windows_sys::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+    };
+    let key = wide(RUN_KEY);
+    let value = wide(RUN_VALUE);
+    if enabled {
+        let data = wide(&autostart_command()?);
+        // SAFETY: chuỗi kết thúc bằng 0; độ dài tính theo byte gồm cả ký tự 0.
+        let rc = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                value.as_ptr(),
+                REG_SZ,
+                data.as_ptr() as *const core::ffi::c_void,
+                (data.len() * 2) as u32,
+            )
+        };
+        if rc != 0 {
+            return Err(format!("Không ghi được khoá Run (mã {rc})"));
+        }
+    } else {
+        // SAFETY: chuỗi kết thúc bằng 0.
+        let rc = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) };
+        // 2 = ERROR_FILE_NOT_FOUND: vốn đã tắt.
+        if rc != 0 && rc != 2 {
+            return Err(format!("Không xoá được mục khởi động (mã {rc})"));
+        }
+    }
+    Ok(enabled)
+}
+
 /// Ứng dụng đang dùng: (tên tệp chạy chữ thường, pid).
 pub fn frontmost_app() -> Option<(String, i32)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;

@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+#[cfg(target_os = "macos")]
+use tauri::RunEvent;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use xone_config::{
     AppConfig, AppStateConfig, InputMethodConfig, LoadStatus, PickerShortcut, SnippetConfig,
     ToggleShortcut, ToneStyleConfig, WordExceptionConfig, WordWinnerConfig,
@@ -276,8 +278,7 @@ fn build_snapshot_with_paths(
         _ => None,
     };
 
-    #[cfg(unix)]
-    let (agent_running, ipc_status, ipc_warning) = match xone_ipc::unix::get_status(sock_path) {
+    let (agent_running, ipc_status, ipc_warning) = match xone_ipc::local::get_status(sock_path) {
         Ok(st) => {
             let warn = st.config_warning.clone();
             (true, Some(st), warn)
@@ -290,15 +291,6 @@ fn build_snapshot_with_paths(
                     .to_string(),
             ),
         ),
-    };
-    #[cfg(not(unix))]
-    let (agent_running, ipc_status, ipc_warning): (
-        bool,
-        Option<xone_ipc::AgentStatus>,
-        Option<String>,
-    ) = {
-        let _ = sock_path;
-        (false, None, None)
     };
 
     let agent_warning = match (cfg_warning.clone(), ipc_warning) {
@@ -391,15 +383,12 @@ fn ensure_agent_online_and_reload<F, R>(
 where
     F: FnOnce(&mut AppConfig) -> Result<R, String>,
 {
-    #[cfg(unix)]
-    if xone_ipc::unix::send_hello(sock_path).is_err() {
+    if xone_ipc::local::send_hello(sock_path).is_err() {
         return Err(
             "XONE Type (tiến trình nền) chưa chạy — chưa thể lưu thay đổi. Hãy mở XONE Type trên thanh menu rồi thử lại."
                 .to_string(),
         );
     }
-    #[cfg(not(unix))]
-    let _ = sock_path;
 
     let mut out: Option<R> = None;
     xone_config::update_at(cfg_path, |cfg| match mutate(cfg) {
@@ -411,8 +400,7 @@ where
     })
     .map_err(|e| e.to_string())?;
 
-    #[cfg(unix)]
-    xone_ipc::unix::reload_config(sock_path).map_err(|e| e.to_string())?;
+    xone_ipc::local::reload_config(sock_path).map_err(|e| e.to_string())?;
 
     out.ok_or_else(|| "Lỗi nội bộ khi cập nhật cấu hình".to_string())
 }
@@ -925,10 +913,7 @@ fn clear_app_states(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn set_agent_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     let (cfg_path, sock_path) = default_paths()?;
-    #[cfg(unix)]
-    xone_ipc::unix::set_enabled(&sock_path, enabled).map_err(|e| e.to_string())?;
-    #[cfg(not(unix))]
-    let _ = enabled;
+    xone_ipc::local::set_enabled(&sock_path, enabled).map_err(|e| e.to_string())?;
     emit_snapshot(&app, &cfg_path, &sock_path);
     Ok(())
 }
@@ -936,30 +921,21 @@ fn set_agent_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn set_raw_entry(active: bool) -> Result<(), String> {
     let (_, sock_path) = default_paths()?;
-    #[cfg(unix)]
-    xone_ipc::unix::set_raw_entry(&sock_path, active).map_err(|e| e.to_string())?;
-    #[cfg(not(unix))]
-    let _ = (sock_path, active);
+    xone_ipc::local::set_raw_entry(&sock_path, active).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
 fn set_trypad_active(active: bool) -> Result<(), String> {
     let (_, sock_path) = default_paths()?;
-    #[cfg(unix)]
-    xone_ipc::unix::set_trypad_active(&sock_path, active).map_err(|e| e.to_string())?;
-    #[cfg(not(unix))]
-    let _ = (sock_path, active);
+    xone_ipc::local::set_trypad_active(&sock_path, active).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
 fn open_picker(app: AppHandle, from_trypad: bool) -> Result<(), String> {
     let (_, sock_path) = default_paths()?;
-    #[cfg(unix)]
-    xone_ipc::unix::open_picker(&sock_path, from_trypad).map_err(|e| e.to_string())?;
-    #[cfg(not(unix))]
-    let _ = sock_path;
+    xone_ipc::local::open_picker(&sock_path, from_trypad).map_err(|e| e.to_string())?;
     show_picker_window(&app, true);
     Ok(())
 }
@@ -1197,13 +1173,10 @@ fn insert_sticker(app: AppHandle, sticker_id: String, animated: bool) -> Result<
     let (cfg_path, sock_path) = default_paths()?;
     hide_picker_window(&app);
 
-    #[cfg(unix)]
-    if let Err(err) = xone_ipc::unix::insert_sticker(&sock_path, &sticker_id, animated) {
+    if let Err(err) = xone_ipc::local::insert_sticker(&sock_path, &sticker_id, animated) {
         show_picker_window(&app, true);
         return Err(err.to_string());
     }
-    #[cfg(not(unix))]
-    let _ = (&sock_path, animated);
 
     let _ = xone_config::update_at(&cfg_path, |cfg| {
         cfg.sticker_animated = animated;
@@ -1234,13 +1207,10 @@ fn insert_symbol(app: AppHandle, symbol_id: String, skin_tone: u8) -> Result<(),
     let (cfg_path, sock_path) = default_paths()?;
     hide_picker_window(&app);
 
-    #[cfg(unix)]
-    if let Err(err) = xone_ipc::unix::insert_symbol(&sock_path, &symbol_id, clamped_tone) {
+    if let Err(err) = xone_ipc::local::insert_symbol(&sock_path, &symbol_id, clamped_tone) {
         show_picker_window(&app, true);
         return Err(err.to_string());
     }
-    #[cfg(not(unix))]
-    let _ = &sock_path;
 
     let _ = xone_config::update_at(&cfg_path, |cfg| {
         cfg.emoji_skin_tone = clamped_tone;
@@ -1255,12 +1225,9 @@ fn insert_symbol(app: AppHandle, symbol_id: String, skin_tone: u8) -> Result<(),
 fn dismiss_picker(app: AppHandle) -> Result<(), String> {
     hide_picker_window(&app);
     let (_, sock_path) = default_paths()?;
-    #[cfg(unix)]
     {
-        let _ = xone_ipc::unix::dismiss_picker(&sock_path);
+        let _ = xone_ipc::local::dismiss_picker(&sock_path);
     }
-    #[cfg(not(unix))]
-    let _ = sock_path;
     Ok(())
 }
 
@@ -1313,9 +1280,8 @@ fn hide_picker_window(app: &AppHandle) {
 #[tauri::command]
 fn reload_from_agent(app: AppHandle) -> Result<SettingsSnapshotDto, String> {
     let (cfg_path, sock_path) = default_paths()?;
-    #[cfg(unix)]
     {
-        let _ = xone_ipc::unix::reload_config(&sock_path);
+        let _ = xone_ipc::local::reload_config(&sock_path);
     }
     let snap = build_snapshot_with_paths(&cfg_path, &sock_path)?;
     let _ = app.emit("settings-updated", snap.clone());
@@ -1330,72 +1296,66 @@ fn fixed_external_url(key: &str) -> Option<&'static str> {
     }
 }
 
+/// Mở URL, trang Cài đặt hệ thống hoặc thư mục bằng trình mở mặc định của hệ điều hành.
+fn shell_open(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer.exe";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    Command::new(program).arg(target).spawn().map(|_| ())
+}
+
 #[tauri::command]
 fn open_external_link(key: String) -> Result<(), String> {
     let url = fixed_external_url(&key).ok_or_else(|| "Liên kết không hợp lệ".to_string())?;
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| format!("Không mở được trình duyệt: {e}"))?;
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = url;
-        Err("Chưa hỗ trợ mở liên kết trên hệ điều hành này".to_string())
+    shell_open(url.as_ref()).map_err(|e| format!("Không mở được trình duyệt: {e}"))
+}
+
+/// Địa chỉ trang Cài đặt hệ thống theo hệ điều hành; `None` nếu hệ điều hành không có trang đó.
+fn system_pane_uri(pane: &str) -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        match pane {
+            "accessibility" => Some(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            ),
+            "keyboard" => Some("x-apple.systempreferences:com.apple.Keyboard-Settings.extension"),
+            "login_items" => {
+                Some("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+            }
+            _ => None,
+        }
+    } else if cfg!(target_os = "windows") {
+        match pane {
+            "keyboard" => Some("ms-settings:keyboard"),
+            "login_items" => Some("ms-settings:startupapps"),
+            // Windows không có quyền Trợ năng cho bộ gõ.
+            _ => None,
+        }
+    } else {
+        None
     }
 }
 
 #[tauri::command]
 fn open_system_pane(pane: String) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        match pane.as_str() {
-            "accessibility" => {
-                Command::new("open")
-                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-                    .spawn()
-                    .map_err(|e| format!("Không mở được Cài đặt Accessibility: {e}"))?;
-            }
-            "keyboard" => {
-                Command::new("open")
-                    .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
-                    .spawn()
-                    .map_err(|e| format!("Không mở được Cài đặt Bàn phím: {e}"))?;
-            }
-            "login_items" => {
-                Command::new("open")
-                    .arg("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
-                    .spawn()
-                    .map_err(|e| format!("Không mở được Đăng nhập: {e}"))?;
-            }
-            "config_dir" => {
-                let (cfg_path, _) = default_paths()?;
-                let dir = cfg_path
-                    .parent()
-                    .ok_or_else(|| "Không xác định được thư mục cấu hình".to_string())?;
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                Command::new("open")
-                    .arg(dir)
-                    .spawn()
-                    .map_err(|e| format!("Không mở được thư mục cấu hình: {e}"))?;
-            }
-            _ => return Err("Trang cài đặt hệ thống không hợp lệ".to_string()),
-        }
-        Ok(())
+    if pane == "config_dir" {
+        let (cfg_path, _) = default_paths()?;
+        let dir = cfg_path
+            .parent()
+            .ok_or_else(|| "Không xác định được thư mục cấu hình".to_string())?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        return shell_open(dir.as_os_str())
+            .map_err(|e| format!("Không mở được thư mục cấu hình: {e}"));
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = pane;
-        Err("Chưa hỗ trợ trên hệ điều hành này".to_string())
-    }
+    let uri = system_pane_uri(&pane)
+        .ok_or_else(|| "Trang cài đặt hệ thống không có trên hệ điều hành này".to_string())?;
+    shell_open(uri.as_ref()).map_err(|e| format!("Không mở được Cài đặt hệ thống: {e}"))
 }
 
 /// Agent đã thoát: bảng chọn chạy ngầm không còn việc gì. Để nó sống thì sau khi cập nhật app,
 /// agent mới sẽ mở lại bảng của bản cũ. Cửa sổ Cài đặt đang mở thì giữ nguyên.
-#[cfg(unix)]
 fn exit_if_only_in_background(app: &AppHandle) {
     let settings_open = app.get_webview_window("main").is_some_and(|win| {
         win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false)
@@ -1405,7 +1365,6 @@ fn exit_if_only_in_background(app: &AppHandle) {
     }
 }
 
-#[cfg(unix)]
 fn start_ipc_subscriber(app: AppHandle) {
     let _ = thread::Builder::new()
         .name("xone-settings-ipc".into())
@@ -1416,7 +1375,7 @@ fn start_ipc_subscriber(app: AppHandle) {
             let mut last_online = false;
 
             loop {
-                match xone_ipc::unix::connect_verified(&sock_path, Duration::from_secs(60)) {
+                match xone_ipc::local::connect_verified(&sock_path, Duration::from_secs(60)) {
                     Ok(stream) => {
                         let Ok(mut writer) = stream.try_clone() else {
                             thread::sleep(Duration::from_secs(1));
@@ -1498,7 +1457,6 @@ pub fn run() {
         .manage(PickerRuntimeState::default())
         .menu(build_vietnamese_menu)
         .setup(move |app| {
-            #[cfg(unix)]
             start_ipc_subscriber(app.handle().clone());
 
             if launch_picker {
