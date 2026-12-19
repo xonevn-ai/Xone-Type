@@ -38,7 +38,7 @@ mod desktop {
     use xone_ipc::AgentStatus;
     #[cfg(unix)]
     use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
-    use xone_session::{SessionOptions, ToggleShortcut as SessionToggleShortcut};
+    use xone_session::{is_own_app, SessionOptions, ToggleShortcut as SessionToggleShortcut};
 
     #[cfg(target_os = "macos")]
     use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
@@ -110,6 +110,7 @@ mod desktop {
             enabled: bool,
             reply: mpsc::Sender<Result<AgentStatus, String>>,
         },
+        IpcSetRawEntry(bool),
     }
 
     struct AgentMenuIds {
@@ -286,6 +287,19 @@ mod desktop {
                         }
                     }
                 }
+                IpcRequest::SetRawEntry { active, .. } => {
+                    if proxy
+                        .send_event(AgentWakeup::IpcSetRawEntry(active))
+                        .is_err()
+                    {
+                        IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "Agent đang thoát".into(),
+                        }
+                    } else {
+                        IpcMessage::Ok { v: IPC_VERSION }
+                    }
+                }
                 IpcRequest::SetEnabled { enabled, .. } => {
                     let (tx, rx) = mpsc::channel();
                     if proxy
@@ -386,7 +400,11 @@ mod desktop {
     }
 
     struct AgentApp {
+        /// Cấu hình đang áp dụng; `cfg.enabled` là chế độ của ứng dụng phía trước.
         cfg: EngineConfig,
+        /// Chế độ chung, được lưu vào `enabled` và dùng cho ứng dụng chưa ghi nhớ.
+        base_enabled: bool,
+        raw_entry: bool,
         snippets: Vec<SnippetConfig>,
         word_exceptions: Vec<WordExceptionConfig>,
         app_states: Vec<AppStateConfig>,
@@ -523,7 +541,8 @@ mod desktop {
                 ));
                 tap.replace_macros(enabled_macros(&self.snippets));
                 tap.replace_word_overrides(enabled_exceptions(&self.word_exceptions));
-                tap.replace_app_states(app_states_map(&self.app_states));
+                tap.replace_app_states(app_states_map(&self.app_states), self.base_enabled);
+                tap.set_raw_entry(self.raw_entry);
                 if let Some(app_id) = frontmost_bundle_id() {
                     self.last_app = app_id.clone();
                     if let Some(new_enabled) = tap.set_current_app(app_id) {
@@ -537,13 +556,13 @@ mod desktop {
         }
 
         fn record_current_app_toggle(&mut self, enabled: bool) {
-            if !self.remember_app_state {
-                return;
+            if self.remember_app_state && !self.last_app.is_empty() && !is_own_app(&self.last_app) {
+                super::record_app_state_entry(&mut self.app_states, &self.last_app, enabled);
+            } else {
+                self.base_enabled = enabled;
             }
-            if super::record_app_state_entry(&mut self.app_states, &self.last_app, enabled) {
-                if let Some(tap) = &self.tap {
-                    tap.replace_app_states(app_states_map(&self.app_states));
-                }
+            if let Some(tap) = &self.tap {
+                tap.replace_app_states(app_states_map(&self.app_states), self.base_enabled);
             }
         }
 
@@ -551,7 +570,10 @@ mod desktop {
             if self.config_warning.is_some() {
                 return;
             }
-            let cfg = self.cfg;
+            let cfg = EngineConfig {
+                enabled: self.base_enabled,
+                ..self.cfg
+            };
             let app_states = self.app_states.clone();
             let save_apps = self.remember_app_state;
             if let Err(err) = xone_config::update_default(|stored| {
@@ -646,6 +668,13 @@ mod desktop {
                 }
             }
 
+            self.base_enabled = self.cfg.enabled;
+            if self.remember_app_state {
+                if let Some(entry) = self.app_states.iter().find(|e| e.app_id == self.last_app) {
+                    self.cfg.enabled = entry.enabled;
+                }
+            }
+
             if let Some(tap) = &self.tap {
                 tap.set_config(self.cfg);
                 tap.set_session_options(to_session_options(
@@ -655,7 +684,7 @@ mod desktop {
                 ));
                 tap.replace_macros(enabled_macros(&self.snippets));
                 tap.replace_word_overrides(enabled_exceptions(&self.word_exceptions));
-                tap.replace_app_states(app_states_map(&self.app_states));
+                tap.replace_app_states(app_states_map(&self.app_states), self.base_enabled);
             }
 
             let trusted = is_accessibility_trusted();
@@ -778,7 +807,6 @@ mod desktop {
                     }
                     if let Some(new_enabled) = toggled {
                         self.cfg.enabled = new_enabled;
-                        self.persist_engine_config();
                         self.sync_menu_and_icon(
                             is_accessibility_trusted(),
                             is_secure_input_enabled(),
@@ -813,6 +841,12 @@ mod desktop {
                 AgentWakeup::IpcReloadConfig(reply) => {
                     let res = self.reload_from_disk();
                     let _ = reply.send(res);
+                }
+                AgentWakeup::IpcSetRawEntry(active) => {
+                    self.raw_entry = active;
+                    if let Some(tap) = &self.tap {
+                        tap.set_raw_entry(active);
+                    }
                 }
                 AgentWakeup::IpcSetEnabled { enabled, reply } => {
                     if enabled && self.disabled_by_timeout {
@@ -1001,6 +1035,8 @@ mod desktop {
 
         let mut app = AgentApp {
             cfg,
+            base_enabled: cfg.enabled,
+            raw_entry: false,
             snippets,
             word_exceptions,
             app_states,

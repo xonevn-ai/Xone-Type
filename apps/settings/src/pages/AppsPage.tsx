@@ -82,7 +82,7 @@ export function AppsPage({
         <Row
           htmlFor="toggle-remember-apps"
           title="Nhớ Anh / Việt theo ứng dụng"
-          description="Khi bật, chuyển giữa các ứng dụng sẽ tự khôi phục chế độ gõ bạn đã dùng ở ứng dụng đó."
+          description="Khi bật, mỗi ứng dụng giữ chế độ bạn đã chọn trong đó. Ứng dụng chưa chọn dùng chế độ ở trang Chung."
           control={
             <Switch
               id="toggle-remember-apps"

@@ -1,6 +1,9 @@
 //! Backend Tauri v2 cho cửa sổ Cài đặt XONE Type.
 //! Đọc/ghi trực tiếp `config.toml` qua `xone-config` và đồng bộ qua `xone-ipc`.
 
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!("Bản release phải build với --features custom-protocol, nếu không cửa sổ sẽ trống.");
+
 use std::io::BufReader;
 use std::path::Path;
 use std::process::Command;
@@ -470,6 +473,12 @@ fn validate_exception_word(word: &str) -> Result<String, String> {
     if clean.chars().any(char::is_whitespace) {
         return Err("Từ ngoại lệ chỉ gồm một từ, không chứa khoảng trắng.".to_string());
     }
+    // Từ ngoại lệ so với phím thô, nên chữ có dấu không bao giờ khớp.
+    if !clean.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(
+            "Hãy nhập đúng các phím bạn bấm, không dấu. Ví dụ: rust, không phải rút.".to_string(),
+        );
+    }
     Ok(clean)
 }
 
@@ -822,6 +831,16 @@ fn set_agent_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_raw_entry(active: bool) -> Result<(), String> {
+    let (_, sock_path) = default_paths()?;
+    #[cfg(unix)]
+    xone_ipc::unix::set_raw_entry(&sock_path, active).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    let _ = (sock_path, active);
+    Ok(())
+}
+
+#[tauri::command]
 fn reload_from_agent(app: AppHandle) -> Result<SettingsSnapshotDto, String> {
     let (cfg_path, sock_path) = default_paths()?;
     #[cfg(unix)]
@@ -1012,6 +1031,7 @@ pub fn run() {
             restore_app_state,
             clear_app_states,
             set_agent_enabled,
+            set_raw_entry,
             reload_from_agent,
             open_external_link,
             open_system_pane,
@@ -1086,6 +1106,7 @@ mod tests {
         assert!(
             add_exception_to_cfg(&mut cfg, "two words".into(), WordWinnerConfig::English).is_err()
         );
+        assert!(add_exception_to_cfg(&mut cfg, "rút".into(), WordWinnerConfig::English).is_err());
         let first =
             add_exception_to_cfg(&mut cfg, "khas".into(), WordWinnerConfig::English).unwrap();
         let second =

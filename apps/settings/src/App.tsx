@@ -139,6 +139,8 @@ export function App({
   }, [bridge]);
 
   useEffect(() => {
+    // Cửa sổ lần trước có thể đóng đột ngột khi đang tạm ngừng bỏ dấu.
+    bridge.setRawEntry(false).catch(() => undefined);
     void loadSnapshot();
     const unsub = bridge.subscribe((next) => {
       setSnapshot(next);
@@ -330,6 +332,14 @@ export function App({
     }
   };
 
+  const handleRawEntry = useCallback(
+    (active: boolean) => {
+      // Tiến trình nền chưa chạy thì không có gì để tạm ngừng.
+      bridge.setRawEntry(active).catch(() => undefined);
+    },
+    [bridge],
+  );
+
   const handleSetAppEnabled = async (appId: string, enabled: boolean) => {
     setActionError(null);
     try {
@@ -501,6 +511,7 @@ export function App({
               onToggleItem={handleToggleException}
               onRemove={handleRemoveException}
               onUndoRemove={handleUndoRemoveException}
+              onRawEntry={handleRawEntry}
             />
           ) : activePage === 'apps' ? (
             <AppsPage

@@ -46,6 +46,10 @@ export function StatusPage({
   onReenableAgent,
   onOpenPane,
 }: StatusPageProps) {
+  const unknown = <StatusText ok={false} label="Chưa kiểm tra" />;
+  const unknownText = 'Cần mở tiến trình nền XONE Type để kiểm tra.';
+  const filterActive = status.accessibility_trusted && !status.disabled_by_timeout;
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-center justify-end">
@@ -60,7 +64,7 @@ export function StatusPage({
           title="Tiến trình nền XONE Type"
           description={
             status.agent_running
-              ? 'Đang nhận và xử lý sự kiện bàn phím theo thời gian thực.'
+              ? 'Đang chạy trên thanh menu.'
               : 'Chưa chạy. Hãy mở XONE Type trên thanh menu.'
           }
           control={
@@ -74,14 +78,14 @@ export function StatusPage({
           title="Quyền Trợ năng (Accessibility)"
           description={
             !status.agent_running
-              ? 'Cần mở tiến trình nền XONE Type để kiểm tra quyền.'
+              ? unknownText
               : status.accessibility_trusted
                 ? 'Đã được cấp quyền nhận và chèn phím.'
                 : 'Chưa có quyền Trợ năng nên bộ gõ chưa thể hoạt động.'
           }
           control={
             !status.agent_running ? (
-              <StatusText ok={false} label="Chưa kiểm tra" />
+              unknown
             ) : status.accessibility_trusted ? (
               <StatusText ok label="Đã cấp" />
             ) : (
@@ -97,26 +101,36 @@ export function StatusPage({
         <Row
           title="Nhập liệu bảo mật (Secure Input)"
           description={
-            status.secure_input
+            !status.agent_running
+              ? unknownText
+              : status.secure_input
               ? 'Một ô mật khẩu hoặc ứng dụng bảo mật đang giữ quyền nhập; XONE Type tự tạm dừng để bảo vệ nội dung của bạn.'
               : 'Không có ứng dụng nào chặn nhập liệu bảo mật.'
           }
           control={
-            <StatusText
-              ok={!status.secure_input}
-              label={status.secure_input ? 'Đang tạm dừng' : 'Bình thường'}
-            />
+            !status.agent_running ? (
+              unknown
+            ) : (
+              <StatusText
+                ok={!status.secure_input}
+                label={status.secure_input ? 'Đang tạm dừng' : 'Bình thường'}
+              />
+            )
           }
         />
         <Row
           title="Nguồn nhập bàn phím"
           description={
-            status.external_ime
+            !status.agent_running
+              ? unknownText
+              : status.external_ime
               ? 'macOS đang dùng bộ gõ khác. Hãy chọn bàn phím ABC để dùng XONE Type.'
               : 'Đang dùng bố cục bàn phím chuẩn.'
           }
           control={
-            status.external_ime ? (
+            !status.agent_running ? (
+              unknown
+            ) : status.external_ime ? (
               <div className="flex items-center gap-2">
                 <StatusText ok={false} label="Bộ gõ khác" />
                 <Button variant="primary" onClick={() => void onOpenPane('keyboard')}>
@@ -131,12 +145,18 @@ export function StatusPage({
         <Row
           title="Bộ lọc sự kiện bàn phím"
           description={
-            status.disabled_by_timeout
-              ? 'macOS đã tạm gỡ hook do phản hồi quá giờ 3 lần liên tiếp trong thời gian ngắn.'
-              : 'Hoạt động ổn định.'
+            !status.agent_running
+              ? unknownText
+              : status.disabled_by_timeout
+                ? 'macOS đã tạm gỡ bộ lọc vì phản hồi quá giờ nhiều lần liên tiếp.'
+                : filterActive
+                  ? 'Hoạt động ổn định.'
+                  : 'Chưa hoạt động vì thiếu quyền Trợ năng.'
           }
           control={
-            status.disabled_by_timeout ? (
+            !status.agent_running ? (
+              unknown
+            ) : status.disabled_by_timeout ? (
               <div className="flex items-center gap-2">
                 <StatusText ok={false} label="Tạm tắt" />
                 <Button variant="primary" onClick={() => void onReenableAgent()}>
@@ -144,7 +164,7 @@ export function StatusPage({
                 </Button>
               </div>
             ) : (
-              <StatusText ok label="Ổn định" />
+              <StatusText ok={filterActive} label={filterActive ? 'Ổn định' : 'Chưa hoạt động'} />
             )
           }
         />

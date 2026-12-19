@@ -1,6 +1,6 @@
 //! Kênh điều khiển JSON từng dòng qua Unix domain socket (ADR-0003).
 //!
-//! - Chỉ hỗ trợ các lệnh điều khiển: `hello`, `reload_config`, `get_status`, `set_enabled`, `status_changed`.
+//! - Chỉ hỗ trợ các lệnh điều khiển: `hello`, `reload_config`, `get_status`, `set_enabled`, `set_raw_entry`, `status_changed`.
 //! - Kiểm tra `uid` của tiến trình kết nối (`getpeereid` / `SO_PEERCRED`), giới hạn độ dài dòng `MAX_LINE_BYTES`.
 //! - Không bao giờ mang phím, từ đang gõ hay nội dung gõ tắt.
 
@@ -16,10 +16,24 @@ pub const MAX_LINE_BYTES: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum IpcRequest {
-    Hello { v: u32 },
-    ReloadConfig { v: u32 },
-    GetStatus { v: u32 },
-    SetEnabled { v: u32, enabled: bool },
+    Hello {
+        v: u32,
+    },
+    ReloadConfig {
+        v: u32,
+    },
+    GetStatus {
+        v: u32,
+    },
+    SetEnabled {
+        v: u32,
+        enabled: bool,
+    },
+    /// Tạm ngừng bỏ dấu khi một ô trong cửa sổ Cài đặt cần nhận đúng phím thô.
+    SetRawEntry {
+        v: u32,
+        active: bool,
+    },
 }
 
 impl IpcRequest {
@@ -28,7 +42,8 @@ impl IpcRequest {
             Self::Hello { v }
             | Self::ReloadConfig { v }
             | Self::GetStatus { v }
-            | Self::SetEnabled { v, .. } => *v,
+            | Self::SetEnabled { v, .. }
+            | Self::SetRawEntry { v, .. } => *v,
         }
     }
 }
@@ -284,6 +299,20 @@ pub mod unix {
             _ => Err(IpcError::UnsupportedVersion(0)),
         }
     }
+
+    pub fn set_raw_entry(path: &Path, active: bool) -> Result<(), IpcError> {
+        match send_request(
+            path,
+            &IpcRequest::SetRawEntry {
+                v: IPC_VERSION,
+                active,
+            },
+        )? {
+            IpcMessage::Ok { .. } => Ok(()),
+            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
+            _ => Err(IpcError::UnsupportedVersion(0)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +329,10 @@ mod tests {
             IpcRequest::SetEnabled {
                 v: IPC_VERSION,
                 enabled: true,
+            },
+            IpcRequest::SetRawEntry {
+                v: IPC_VERSION,
+                active: true,
             },
         ];
 
@@ -319,7 +352,13 @@ mod tests {
         }
         assert_eq!(
             request_cmds,
-            vec!["hello", "reload_config", "get_status", "set_enabled"]
+            vec![
+                "hello",
+                "reload_config",
+                "get_status",
+                "set_enabled",
+                "set_raw_entry"
+            ]
         );
 
         let status = AgentStatus {
@@ -429,7 +468,9 @@ mod tests {
                             autostart_pending_approval: false,
                         },
                     },
-                    IpcRequest::ReloadConfig { .. } => IpcMessage::Ok { v: IPC_VERSION },
+                    IpcRequest::ReloadConfig { .. } | IpcRequest::SetRawEntry { .. } => {
+                        IpcMessage::Ok { v: IPC_VERSION }
+                    }
                 };
                 write_json_line(&mut writer, &resp).unwrap();
             }

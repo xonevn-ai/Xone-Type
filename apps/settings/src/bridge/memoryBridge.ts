@@ -51,6 +51,7 @@ export class MemorySettingsBridge implements SettingsBridge {
   private snapshot: SettingsSnapshot;
   private listeners = new Set<(snapshot: SettingsSnapshot) => void>();
   public simulateWriteError = false;
+  rawEntry = false;
   public simulateLoadError = false;
 
   public lastOpenedLink: ExternalLinkKey | null = null;
@@ -277,6 +278,9 @@ export class MemorySettingsBridge implements SettingsBridge {
     if (/\s/.test(cleanWord)) {
       throw new Error('Từ ngoại lệ chỉ gồm một từ, không chứa khoảng trắng.');
     }
+    if (!/^[a-z0-9]+$/i.test(cleanWord)) {
+      throw new Error('Hãy nhập đúng các phím bạn bấm, không dấu. Ví dụ: rust, không phải rút.');
+    }
     const duplicate = this.snapshot.exceptions.some(
       (e) => e.word.toLowerCase() === cleanWord.toLowerCase(),
     );
@@ -311,6 +315,9 @@ export class MemorySettingsBridge implements SettingsBridge {
     }
     if (/\s/.test(cleanWord)) {
       throw new Error('Từ ngoại lệ chỉ gồm một từ, không chứa khoảng trắng.');
+    }
+    if (!/^[a-z0-9]+$/i.test(cleanWord)) {
+      throw new Error('Hãy nhập đúng các phím bạn bấm, không dấu. Ví dụ: rust, không phải rút.');
     }
     const duplicate = this.snapshot.exceptions.some(
       (e) => e.id !== id && e.word.toLowerCase() === cleanWord.toLowerCase(),
@@ -467,6 +474,10 @@ export class MemorySettingsBridge implements SettingsBridge {
       },
     };
     this.emit();
+  }
+
+  async setRawEntry(active: boolean): Promise<void> {
+    this.rawEntry = active;
   }
 
   async reloadFromAgent(): Promise<SettingsSnapshot> {

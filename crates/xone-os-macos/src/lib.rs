@@ -50,7 +50,8 @@ pub mod stub {
         pub fn replace_macros(&self, _items: Vec<(String, String)>) {}
         pub fn set_session_options(&self, _options: SessionOptions) {}
         pub fn replace_word_overrides(&self, _items: Vec<(String, Winner)>) {}
-        pub fn replace_app_states(&self, _items: HashMap<String, bool>) {}
+        pub fn replace_app_states(&self, _items: HashMap<String, bool>, _base_enabled: bool) {}
+        pub fn set_raw_entry(&self, _active: bool) {}
         pub fn set_current_app(&self, _app_id: String) -> Option<bool> {
             None
         }

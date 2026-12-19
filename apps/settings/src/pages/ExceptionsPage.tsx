@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import type { WordExceptionItem, WordWinner } from '../bridge/types';
 import { Banner } from '../ui/Banner';
@@ -18,6 +18,7 @@ interface ExceptionsPageProps {
   onToggleItem: (id: string, enabled: boolean) => Promise<void>;
   onRemove: (item: WordExceptionItem) => Promise<void>;
   onUndoRemove: (item: WordExceptionItem, index: number) => Promise<void>;
+  onRawEntry: (active: boolean) => void;
 }
 
 const WINNER_LABELS: Record<WordWinner, string> = {
@@ -32,6 +33,7 @@ export function ExceptionsPage({
   onToggleItem,
   onRemove,
   onUndoRemove,
+  onRawEntry,
 }: ExceptionsPageProps) {
   const [query, setQuery] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -42,6 +44,13 @@ export function ExceptionsPage({
   const [lastDeleted, setLastDeleted] = useState<{ item: WordExceptionItem; index: number } | null>(
     null,
   );
+
+  // Không tạm ngừng bỏ dấu thì gõ "rust" vào ô này sẽ thành "rút".
+  useEffect(() => {
+    if (!dialogOpen) return;
+    onRawEntry(true);
+    return () => onRawEntry(false);
+  }, [dialogOpen, onRawEntry]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -200,8 +209,14 @@ export function ExceptionsPage({
             placeholder="Ví dụ: rust hoặc more"
             value={word}
             onChange={(e) => setWord(e.target.value)}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             required
           />
+          <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-secondary)' }} className="m-0">
+            Gõ đúng các phím bạn bấm. XONE Type tạm ngừng bỏ dấu khi hộp này đang mở.
+          </p>
           <div className="flex flex-col gap-1.5">
             <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--fg-secondary)' }}>
               Kết quả khi kết thúc từ

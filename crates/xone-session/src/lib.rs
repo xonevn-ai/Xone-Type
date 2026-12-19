@@ -96,6 +96,11 @@ pub fn is_terminal_or_editor(app_id: &str) -> bool {
     app_id.starts_with("com.jetbrains.")
 }
 
+/// Cửa sổ Cài đặt và tiến trình nền của chính XONE Type.
+pub fn is_own_app(app_id: &str) -> bool {
+    matches!(app_id, "vn.xone.type" | "vn.xone.type.settings")
+}
+
 pub fn is_boundary_char(ch: char) -> bool {
     !ch.is_alphanumeric()
 }
@@ -106,8 +111,11 @@ pub struct Session {
     engine: Engine,
     current_app: String,
     app_states: HashMap<String, bool>,
+    /// Chế độ dùng cho ứng dụng chưa có trong `app_states`.
+    base_enabled: bool,
     secure_input: bool,
     external_ime: bool,
+    raw_entry: bool,
     ctrl_shift_armed: bool,
     shift_tap_armed: bool,
     last_shift_tap: Option<Instant>,
@@ -122,8 +130,10 @@ impl Session {
             engine: Engine::new(cfg),
             current_app: String::new(),
             app_states: HashMap::new(),
+            base_enabled: cfg.enabled,
             secure_input: false,
             external_ime: false,
+            raw_entry: false,
             ctrl_shift_armed: false,
             shift_tap_armed: false,
             last_shift_tap: None,
@@ -159,8 +169,22 @@ impl Session {
         self.engine.replace_word_overrides(items);
     }
 
-    pub fn replace_app_states(&mut self, app_states: HashMap<String, bool>) {
+    pub fn replace_app_states(&mut self, app_states: HashMap<String, bool>, base_enabled: bool) {
         self.app_states = app_states;
+        self.base_enabled = base_enabled;
+    }
+
+    /// Ô nhập cần nhận đúng phím thô; chỉ có tác dụng trong cửa sổ Cài đặt của XONE Type.
+    pub fn set_raw_entry(&mut self, active: bool) {
+        self.raw_entry = active;
+        self.engine.reset();
+    }
+
+    fn paused(&self) -> bool {
+        self.secure_input
+            || self.external_ime
+            || !self.cfg.enabled
+            || (self.raw_entry && is_own_app(&self.current_app))
     }
 
     pub fn current_app(&self) -> &str {
@@ -275,15 +299,18 @@ impl Session {
                 self.ctrl_shift_armed = false;
                 let keep_new_word = self.cleared_by_shortcut_or_mouse;
                 self.cleared_by_shortcut_or_mouse = false;
-                self.current_app = app_id.clone();
+                self.current_app = app_id;
 
                 if self.options.remember_app_state {
-                    if let Some(&saved_enabled) = self.app_states.get(&app_id) {
-                        if saved_enabled != self.cfg.enabled {
-                            self.cfg.enabled = saved_enabled;
-                            self.engine.set_config(self.cfg);
-                            return SessionAction::ToggledEnabled(saved_enabled);
-                        }
+                    let wanted = self
+                        .app_states
+                        .get(&self.current_app)
+                        .copied()
+                        .unwrap_or(self.base_enabled);
+                    if wanted != self.cfg.enabled {
+                        self.cfg.enabled = wanted;
+                        self.engine.set_config(self.cfg);
+                        return SessionAction::ToggledEnabled(wanted);
                     }
                 }
 
@@ -307,9 +334,7 @@ impl Session {
             SessionEvent::Escape => {
                 self.ctrl_shift_armed = false;
                 if !self.options.esc_restore
-                    || self.secure_input
-                    || self.external_ime
-                    || !self.cfg.enabled
+                    || self.paused()
                     || is_terminal_or_editor(&self.current_app)
                 {
                     self.engine.reset();
@@ -329,7 +354,7 @@ impl Session {
             }
             SessionEvent::Backspace => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input || self.external_ime || !self.cfg.enabled {
+                if self.paused() {
                     return SessionAction::PassThrough;
                 }
                 let ed = self.engine.press(Key::Backspace);
@@ -345,7 +370,7 @@ impl Session {
             }
             SessionEvent::Boundary(ch) => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input || self.external_ime || !self.cfg.enabled {
+                if self.paused() {
                     return SessionAction::PassThrough;
                 }
                 let ed = self.engine.press(Key::Boundary(ch));
@@ -361,7 +386,7 @@ impl Session {
             }
             SessionEvent::Char(ch) => {
                 self.ctrl_shift_armed = false;
-                if self.secure_input || self.external_ime || !self.cfg.enabled {
+                if self.paused() {
                     return SessionAction::PassThrough;
                 }
                 let ed = self.engine.press(Key::Char(ch));
@@ -381,9 +406,14 @@ impl Session {
     fn toggle_enabled(&mut self) -> SessionAction {
         self.cfg.enabled = !self.cfg.enabled;
         self.engine.set_config(self.cfg);
-        if self.options.remember_app_state && !self.current_app.is_empty() {
+        if self.options.remember_app_state
+            && !self.current_app.is_empty()
+            && !is_own_app(&self.current_app)
+        {
             self.app_states
                 .insert(self.current_app.clone(), self.cfg.enabled);
+        } else {
+            self.base_enabled = self.cfg.enabled;
         }
         SessionAction::ToggledEnabled(self.cfg.enabled)
     }
@@ -880,7 +910,7 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("com.app.a".into(), false);
         map.insert("com.app.b".into(), true);
-        s.replace_app_states(map);
+        s.replace_app_states(map, true);
 
         assert!(matches!(
             s.handle(SessionEvent::FocusChanged {
@@ -897,5 +927,60 @@ mod tests {
             SessionAction::ToggledEnabled(true)
         ));
         assert!(s.config().enabled);
+    }
+
+    #[test]
+    fn app_without_saved_state_uses_base_mode_instead_of_previous_app() {
+        let mut s = Session::new(EngineConfig::default());
+        s.set_options(SessionOptions {
+            remember_app_state: true,
+            ..Default::default()
+        });
+        s.replace_app_states(HashMap::new(), true);
+        let focus = |s: &mut Session, id: &str| {
+            s.handle(SessionEvent::FocusChanged { app_id: id.into() });
+        };
+
+        focus(&mut s, "com.app.chat");
+        focus(&mut s, "com.app.code");
+        s.handle(SessionEvent::FlagsChanged(Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        }));
+        s.handle(SessionEvent::FlagsChanged(Modifiers::default()));
+        assert!(!s.config().enabled);
+
+        focus(&mut s, "com.app.chat");
+        assert!(
+            s.config().enabled,
+            "ứng dụng chưa từng bật/tắt giữ chế độ chung"
+        );
+        focus(&mut s, "com.app.code");
+        assert!(!s.config().enabled);
+    }
+
+    #[test]
+    fn raw_entry_pauses_only_inside_own_settings_window() {
+        let type_word = |s: &mut Session, w: &str| {
+            let mut screen = String::new();
+            for ch in w.chars() {
+                let act = s.handle(SessionEvent::Char(ch));
+                apply_action(&mut screen, act, Some(ch));
+            }
+            screen
+        };
+        let mut s = Session::new(EngineConfig::default());
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "vn.xone.type.settings".into(),
+        });
+        assert_eq!(type_word(&mut s, "rust"), "rút");
+        s.set_raw_entry(true);
+        assert_eq!(type_word(&mut s, "rust"), "rust");
+
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.app.chat".into(),
+        });
+        assert_eq!(type_word(&mut s, "khas"), "khá");
     }
 }

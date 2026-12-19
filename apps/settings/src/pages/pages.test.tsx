@@ -331,4 +331,37 @@ describe('General and Snippets pages', () => {
     await user.click(screen.getByRole('button', { name: 'Xoá nội dung' }));
     expect(textarea).toHaveValue('');
   });
+
+  it('tạm ngừng bỏ dấu khi hộp ngoại lệ mở và từ chối chữ có dấu', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+    await user.click(screen.getByRole('tab', { name: 'Từ ngoại lệ' }));
+    expect(bridge.rawEntry).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Thêm ngoại lệ' }));
+    expect(bridge.rawEntry).toBe(true);
+    await user.type(screen.getByLabelText(/Từ cần cố định/), 'rút');
+    await user.click(screen.getByRole('button', { name: 'Thêm' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('không dấu');
+
+    await user.click(screen.getByRole('button', { name: 'Huỷ' }));
+    expect(bridge.rawEntry).toBe(false);
+  });
+
+  it('không báo ổn định khi tiến trình nền chưa chạy', async () => {
+    const user = userEvent.setup();
+    const bridge = new MemorySettingsBridge('macos');
+    const snapshot = await bridge.getSnapshot();
+    bridge.getSnapshot = async () => ({
+      ...snapshot,
+      status: { ...snapshot.status, agent_running: false, accessibility_trusted: false },
+    });
+    render(<App bridge={bridge} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+    await user.click(screen.getByRole('tab', { name: 'Trạng thái' }));
+    expect(await screen.findAllByText('Chưa kiểm tra')).toHaveLength(4);
+    expect(screen.queryByText('Ổn định')).not.toBeInTheDocument();
+  });
 });

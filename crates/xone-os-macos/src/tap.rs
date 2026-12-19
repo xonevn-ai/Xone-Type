@@ -352,8 +352,12 @@ impl MacOsTap {
         lock_session_recover(&self.shared.session).replace_word_overrides(items);
     }
 
-    pub fn replace_app_states(&self, items: HashMap<String, bool>) {
-        lock_session_recover(&self.shared.session).replace_app_states(items);
+    pub fn replace_app_states(&self, items: HashMap<String, bool>, base_enabled: bool) {
+        lock_session_recover(&self.shared.session).replace_app_states(items, base_enabled);
+    }
+
+    pub fn set_raw_entry(&self, active: bool) {
+        lock_session_recover(&self.shared.session).set_raw_entry(active);
     }
 
     pub fn set_current_app(&self, app_id: String) -> Option<bool> {

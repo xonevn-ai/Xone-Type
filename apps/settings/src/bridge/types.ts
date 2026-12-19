@@ -94,6 +94,8 @@ export interface SettingsBridge {
   restoreAppState(item: AppStateItem, index?: number): Promise<AppStateItem>;
   clearAppStates(): Promise<void>;
   setAgentEnabled(enabled: boolean): Promise<void>;
+  /** Tạm ngừng bỏ dấu trong cửa sổ Cài đặt để ô nhập nhận đúng phím thô. */
+  setRawEntry(active: boolean): Promise<void>;
   reloadFromAgent(): Promise<SettingsSnapshot>;
   openExternalLink(key: ExternalLinkKey): Promise<void>;
   openSystemPane(pane: SystemPaneKey): Promise<void>;

@@ -94,6 +94,10 @@ export class TauriSettingsBridge implements SettingsBridge {
     return invoke<void>('set_agent_enabled', { enabled });
   }
 
+  setRawEntry(active: boolean): Promise<void> {
+    return invoke<void>('set_raw_entry', { active });
+  }
+
   reloadFromAgent(): Promise<SettingsSnapshot> {
     return invoke<SettingsSnapshot>('reload_from_agent');
   }
