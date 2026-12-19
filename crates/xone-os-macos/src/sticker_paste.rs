@@ -81,22 +81,18 @@ impl<B: ClipboardBackend> ClipboardRestoreController<B> {
         payload: &StickerPasteData<'_>,
         now: Instant,
     ) -> Result<Instant, String> {
-        // Nếu người dùng bấm sticker thứ hai trong lúc chờ trả lại, giữ nguyên snapshot GỐC trước sticker đầu.
-        let prev_pending = self.pending.take();
-        let mut restored_prev_if_needed = prev_pending.as_ref().map(|p| p.expected_change_count);
-        let original = match prev_pending {
-            Some(prev) => prev.snapshot,
-            None => self.backend.read_snapshot(),
+        // Bấm sticker thứ hai trong lúc chờ: giữ bản lưu GỐC, trừ khi người dùng vừa chép thứ khác.
+        let count_before = self.backend.change_count();
+        let original = match self.pending.take() {
+            Some(prev) if prev.expected_change_count == count_before => prev.snapshot,
+            _ => self.backend.read_snapshot(),
         };
 
         let written_change_count = match self.backend.write_sticker(payload) {
             Ok(cc) => cc,
             Err(err) => {
-                if let Some(prev_cc) = restored_prev_if_needed.take() {
-                    if self.backend.change_count() == prev_cc {
-                        let _ = self.backend.write_snapshot(&original);
-                    }
-                }
+                // Ghi hỏng có thể đã xoá clipboard, hoặc sticker trước vẫn còn nằm đó.
+                let _ = self.backend.write_snapshot(&original);
                 return Err(err);
             }
         };
@@ -579,6 +575,7 @@ mod tests {
         current: RefCell<ClipboardSnapshot>,
         writes: RefCell<Vec<Vec<String>>>,
         cmd_v_count: Cell<usize>,
+        fail_write_after_clear: Cell<bool>,
     }
 
     impl MockClipboard {
@@ -588,6 +585,7 @@ mod tests {
                 current: RefCell::new(snap),
                 writes: RefCell::new(Vec::new()),
                 cmd_v_count: Cell::new(0),
+                fail_write_after_clear: Cell::new(false),
             }
         }
 
@@ -617,6 +615,11 @@ mod tests {
         }
 
         fn write_sticker(&self, payload: &StickerPasteData<'_>) -> Result<isize, String> {
+            if self.fail_write_after_clear.get() {
+                self.change_count.set(self.change_count.get() + 1);
+                *self.current.borrow_mut() = ClipboardSnapshot::default();
+                return Err("writeObjects thất bại".into());
+            }
             let mut order = Vec::new();
             let mut entries = Vec::new();
             match payload {
@@ -741,6 +744,45 @@ mod tests {
         assert!(ctrl.restore_if_due(d2));
         assert!(!ctrl.has_pending_restore());
         assert_eq!(ctrl.backend().read_snapshot(), orig);
+    }
+
+    #[test]
+    fn copy_between_two_stickers_is_kept_instead_of_older_clipboard() {
+        let mut ctrl =
+            ClipboardRestoreController::new(MockClipboard::with_initial(original_rich_snapshot()));
+        let t0 = Instant::now();
+
+        ctrl.paste_sticker(&StickerPasteData::Static { png_bytes: b"S1" }, t0)
+            .unwrap();
+        ctrl.backend().external_copy("vua chep");
+        let copied = ctrl.backend().read_snapshot();
+        let deadline = ctrl
+            .paste_sticker(
+                &StickerPasteData::Static { png_bytes: b"S2" },
+                t0 + Duration::from_millis(500),
+            )
+            .unwrap();
+
+        assert!(ctrl.restore_if_due(deadline));
+        assert_eq!(ctrl.backend().read_snapshot(), copied);
+    }
+
+    #[test]
+    fn failed_write_after_clear_gives_original_clipboard_back() {
+        let orig = original_rich_snapshot();
+        let sticker = StickerPasteData::Static { png_bytes: b"S1" };
+
+        let mut first = ClipboardRestoreController::new(MockClipboard::with_initial(orig.clone()));
+        first.backend().fail_write_after_clear.set(true);
+        assert!(first.paste_sticker(&sticker, Instant::now()).is_err());
+        assert_eq!(first.backend().read_snapshot(), orig);
+        assert_eq!(first.backend().cmd_v_count.get(), 0);
+
+        let mut second = ClipboardRestoreController::new(MockClipboard::with_initial(orig.clone()));
+        second.paste_sticker(&sticker, Instant::now()).unwrap();
+        second.backend().fail_write_after_clear.set(true);
+        assert!(second.paste_sticker(&sticker, Instant::now()).is_err());
+        assert_eq!(second.backend().read_snapshot(), orig);
     }
 
     #[test]
