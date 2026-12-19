@@ -22,7 +22,7 @@ pub enum Tone {
 }
 
 /// Một chữ cái đã tách dấu phụ và trạng thái hoa/thường.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Letter {
     /// Chữ cái ASCII thường, chưa có dấu phụ (`a`..`z`).
     pub base: char,

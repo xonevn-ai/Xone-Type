@@ -1,4 +1,4 @@
-use xone_ime_core::compose::compose;
+use xone_ime_core::compose::{compose, Outcome};
 use xone_ime_core::config::{EngineConfig, InputMethod, ToneStyle};
 
 fn t(s: &str) -> String {
@@ -131,5 +131,73 @@ fn compose_quick_consonants() {
     ];
     for (input, expected) in cases {
         assert_eq!(t_quick(input), expected, "{input}");
+    }
+}
+
+#[test]
+fn compose_explicit_u_horn_preserved() {
+    assert_eq!(t("uwow"), "ươ");
+    assert_eq!(t("huwow"), "hươ");
+    assert_eq!(t("wow"), "ươ");
+    assert_eq!(t_vni("hu7o7"), "hươ");
+
+    assert_eq!(t("thuow"), "thuơ");
+    assert_eq!(t("uwowng"), "ương");
+    assert_eq!(t("uoww"), "uow");
+}
+
+#[test]
+fn compose_quick_consonant_start_uppercase() {
+    assert_eq!(t_quick("FAN"), "PHAN");
+    assert_eq!(t_quick("JAF"), "GIÀ");
+    assert_eq!(t_quick("WAN"), "QUAN");
+    assert_eq!(t_quick("Fan"), "Phan");
+    assert_eq!(t_quick("Jaf"), "Già");
+}
+
+#[test]
+fn compose_invalid_gi_and_qu_pairs() {
+    let c_giif = compose(
+        &"giif".chars().collect::<Vec<_>>(),
+        &EngineConfig::default(),
+    );
+    assert_eq!(c_giif.text, "giif");
+    assert_eq!(c_giif.outcome, Outcome::Literal);
+
+    let cfg_q = EngineConfig {
+        quick_consonant_start: true,
+        ..Default::default()
+    };
+    let c_wuan = compose(&"wuan".chars().collect::<Vec<_>>(), &cfg_q);
+    assert_eq!(c_wuan.text, "wuan");
+    assert_eq!(c_wuan.outcome, Outcome::Literal);
+
+    assert_eq!(t("gif"), "gì");
+    assert_eq!(t("gins"), "gín");
+    assert_eq!(t("gieengs"), "giếng");
+    assert_eq!(t("quaan"), "quân");
+}
+
+#[test]
+fn compose_adjacent_repeat_only() {
+    for w in ["reference", "testes", "sonorosity", "horoscope"] {
+        let res = compose(&w.chars().collect::<Vec<_>>(), &EngineConfig::default());
+        assert_eq!(res.text, w, "{w}");
+        assert_eq!(res.outcome, Outcome::Literal, "{w}");
+    }
+    assert_eq!(t("www"), "ww");
+}
+
+#[test]
+fn compose_loanwords_with_oo() {
+    for (input, expected) in [
+        ("sooocs", "soóc"),
+        ("booongs", "boóng"),
+        ("xooong", "xoong"),
+        ("tooo", "too"),
+    ] {
+        let res = compose(&input.chars().collect::<Vec<_>>(), &EngineConfig::default());
+        assert_eq!(res.text, expected, "{input}");
+        assert_eq!(res.outcome, Outcome::Reverted, "{input}");
     }
 }

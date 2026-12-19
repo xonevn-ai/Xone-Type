@@ -1,4 +1,7 @@
 //! Bảng âm tiết tiếng Việt, phân loại Valid/Plausible/Invalid và đặt dấu thanh.
+//! Dùng bảng tĩnh dựng một lần và lọc vần theo chữ cái đầu, không cấp phát bộ nhớ trong `classify`.
+
+use std::sync::OnceLock;
 
 use crate::chars::{parse_char, Letter, Mark, Tone};
 use crate::config::ToneStyle;
@@ -31,6 +34,34 @@ const RIMES: &[&str] = &[
 ];
 
 const QU_ONLY_RIMES: &[&str] = &["ych", "ynh", "yp", "yt"];
+
+struct OnsetEntry {
+    letters: Vec<Letter>,
+    valid_rimes_by_vowel: [Vec<usize>; 6], // a, e, i, o, u, y
+}
+
+struct RimeEntry {
+    letters: Vec<Letter>,
+    stop_coda: bool,
+    has_uo_horn: bool,
+}
+
+struct StaticTables {
+    onsets: Vec<OnsetEntry>,
+    rimes: Vec<RimeEntry>,
+}
+
+fn vowel_bucket(base: char) -> Option<usize> {
+    match base {
+        'a' => Some(0),
+        'e' => Some(1),
+        'i' => Some(2),
+        'o' => Some(3),
+        'u' => Some(4),
+        'y' => Some(5),
+        _ => None,
+    }
+}
 
 fn str_to_letters(s: &str) -> Vec<Letter> {
     s.chars()
@@ -71,6 +102,16 @@ fn is_valid_pair(onset: &str, rime: &str, qu_only: bool) -> bool {
                 return false;
             }
         }
+        "gi" => {
+            if first_rime == Some('i') {
+                return false;
+            }
+        }
+        "qu" => {
+            if matches!(first_rime, Some('u' | 'ư')) {
+                return false;
+            }
+        }
         _ => {}
     }
     if rime.starts_with("yê") && !matches!(onset, "" | "qu") {
@@ -79,29 +120,70 @@ fn is_valid_pair(onset: &str, rime: &str, qu_only: bool) -> bool {
     true
 }
 
-fn tone_allowed_for_rime(tone: Tone, rime: &str) -> bool {
-    if is_stop_coda(rime) {
-        matches!(tone, Tone::Acute | Tone::DotBelow)
-    } else {
-        true
-    }
+fn tables() -> &'static StaticTables {
+    static TABLES: OnceLock<StaticTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut rimes = Vec::with_capacity(RIMES.len() + QU_ONLY_RIMES.len());
+        let all_rime_strs: Vec<(&str, bool)> = RIMES
+            .iter()
+            .map(|&r| (r, false))
+            .chain(QU_ONLY_RIMES.iter().map(|&r| (r, true)))
+            .collect();
+
+        for &(rime, _) in &all_rime_strs {
+            let letters = str_to_letters(rime);
+            let has_uo_horn = letters.windows(2).any(|w| {
+                w[0].base == 'u'
+                    && w[0].mark == Mark::Horn
+                    && w[1].base == 'o'
+                    && w[1].mark == Mark::Horn
+            });
+            rimes.push(RimeEntry {
+                letters,
+                stop_coda: is_stop_coda(rime),
+                has_uo_horn,
+            });
+        }
+
+        let mut onsets = Vec::with_capacity(ONSETS.len());
+        for &onset in ONSETS {
+            let mut buckets: [Vec<usize>; 6] = Default::default();
+            for (r_idx, &(rime, qu_only)) in all_rime_strs.iter().enumerate() {
+                if !is_valid_pair(onset, rime, qu_only) {
+                    continue;
+                }
+                if let Some(first_letter) = rimes[r_idx].letters.first() {
+                    if let Some(b) = vowel_bucket(first_letter.base) {
+                        buckets[b].push(r_idx);
+                    }
+                }
+            }
+            onsets.push(OnsetEntry {
+                letters: str_to_letters(onset),
+                valid_rimes_by_vowel: buckets,
+            });
+        }
+
+        StaticTables { onsets, rimes }
+    })
 }
 
 fn is_vowel_base(base: char) -> bool {
     matches!(base, 'a' | 'e' | 'i' | 'o' | 'u' | 'y')
 }
 
-fn prefix_compatible(typed: &[Letter], target: &[Letter], exact_len: bool) -> bool {
+fn prefix_compatible(
+    typed: &[Letter],
+    target: &[Letter],
+    target_has_uo_horn: bool,
+    exact_len: bool,
+) -> bool {
     if exact_len && typed.len() != target.len() {
         return false;
     }
     if typed.len() > target.len() {
         return false;
     }
-    let target_is_uo_horn = target.windows(2).any(|w| {
-        w[0].base == 'u' && w[0].mark == Mark::Horn && w[1].base == 'o' && w[1].mark == Mark::Horn
-    });
-
     for (i, &tl) in typed.iter().enumerate() {
         let gl = target[i];
         if tl.base != gl.base {
@@ -116,8 +198,7 @@ fn prefix_compatible(typed: &[Letter], target: &[Letter], exact_len: bool) -> bo
             }
             continue;
         }
-        // Riêng uơ, ưo, ươ là tiền tố hợp lệ của nhóm ươ...
-        if !exact_len && target_is_uo_horn && matches!(tl.base, 'u' | 'o') {
+        if !exact_len && target_has_uo_horn && matches!(tl.base, 'u' | 'o') {
             continue;
         }
         return false;
@@ -148,74 +229,66 @@ pub fn classify(letters: &[Letter], tone: Tone) -> Verdict {
         return Verdict::Plausible;
     }
 
-    // Kiểm tra chữ viết tắt bắt đầu bằng `đ` chỉ gồm phụ âm (`đc`, `đk`, `ĐHQG`)
     if tone == Tone::None {
         if let Some(v) = is_abbr_d_consonants(letters) {
             return v;
         }
     }
 
-    // Nếu đã có thanh điệu mà chưa có nguyên âm nào -> Invalid
     let has_vowel = letters.iter().any(|l| l.is_vowel());
     if tone != Tone::None && !has_vowel {
         return Verdict::Invalid;
     }
 
-    // Kiểm tra Valid (khớp chính xác toàn bộ độ dài & dấu phụ & thanh)
-    for &onset in ONSETS {
-        let onset_letters = str_to_letters(onset);
-        if letters.len() <= onset_letters.len() {
+    let tbl = tables();
+
+    // 1. Kiểm tra Valid (không cấp phát bộ nhớ)
+    for onset in &tbl.onsets {
+        let olen = onset.letters.len();
+        if letters.len() <= olen {
             continue;
         }
-        if !prefix_compatible(&letters[..onset_letters.len()], &onset_letters, true) {
+        if !prefix_compatible(&letters[..olen], &onset.letters, false, true) {
             continue;
         }
-        let rest = &letters[onset_letters.len()..];
-        for (rime, qu_only) in RIMES
-            .iter()
-            .map(|&r| (r, false))
-            .chain(QU_ONLY_RIMES.iter().map(|&r| (r, true)))
-        {
-            if !is_valid_pair(onset, rime, qu_only) {
-                continue;
-            }
-            let rime_letters = str_to_letters(rime);
-            if prefix_compatible(rest, &rime_letters, true) && tone_allowed_for_rime(tone, rime) {
+        let rest = &letters[olen..];
+        let Some(b) = vowel_bucket(rest[0].base) else {
+            continue;
+        };
+        for &r_idx in &onset.valid_rimes_by_vowel[b] {
+            let rime = &tbl.rimes[r_idx];
+            if prefix_compatible(rest, &rime.letters, false, true)
+                && (!rime.stop_coda || matches!(tone, Tone::Acute | Tone::DotBelow))
+            {
                 return Verdict::Valid;
             }
         }
     }
 
-    // Kiểm tra Plausible (là tiền tố tương thích của ít nhất một âm tiết Valid)
-    for &onset in ONSETS {
-        let onset_letters = str_to_letters(onset);
-        if letters.len() <= onset_letters.len() {
-            if prefix_compatible(letters, &onset_letters, false) {
+    // 2. Kiểm tra Plausible (không cấp phát bộ nhớ)
+    for onset in &tbl.onsets {
+        let olen = onset.letters.len();
+        if letters.len() <= olen {
+            if prefix_compatible(letters, &onset.letters, false, false) {
                 return Verdict::Plausible;
             }
             continue;
         }
-        if !prefix_compatible(&letters[..onset_letters.len()], &onset_letters, true) {
+        if !prefix_compatible(&letters[..olen], &onset.letters, false, true) {
             continue;
         }
-        let rest = &letters[onset_letters.len()..];
-        for (rime, qu_only) in RIMES
-            .iter()
-            .map(|&r| (r, false))
-            .chain(QU_ONLY_RIMES.iter().map(|&r| (r, true)))
-        {
-            // `ă` chỉ là tiền tố của các vần `ăc`, `ăm`... nhưng vẫn kiểm tra qua các vần đầy đủ
-            if !is_valid_pair(onset, rime, qu_only) {
-                continue;
-            }
-            let rime_letters = str_to_letters(rime);
-            if prefix_compatible(rest, &rime_letters, false) {
-                if tone == Tone::None {
-                    return Verdict::Plausible;
-                }
-                if !is_stop_coda(rime) || matches!(tone, Tone::Acute | Tone::DotBelow) {
-                    return Verdict::Plausible;
-                }
+        let rest = &letters[olen..];
+        let Some(b) = vowel_bucket(rest[0].base) else {
+            continue;
+        };
+        for &r_idx in &onset.valid_rimes_by_vowel[b] {
+            let rime = &tbl.rimes[r_idx];
+            if prefix_compatible(rest, &rime.letters, rime.has_uo_horn, false)
+                && (tone == Tone::None
+                    || !rime.stop_coda
+                    || matches!(tone, Tone::Acute | Tone::DotBelow))
+            {
+                return Verdict::Plausible;
             }
         }
     }
@@ -224,67 +297,63 @@ pub fn classify(letters: &[Letter], tone: Tone) -> Verdict {
 }
 
 pub fn tone_index(letters: &[Letter], style: ToneStyle) -> Option<usize> {
-    let mut vowels: Vec<usize> = letters
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.is_vowel())
-        .map(|(i, _)| i)
-        .collect();
+    let mut vowels = [0usize; 8];
+    let mut vlen = 0usize;
+    for (i, l) in letters.iter().enumerate() {
+        if l.is_vowel() && vlen < vowels.len() {
+            vowels[vlen] = i;
+            vlen += 1;
+        }
+    }
 
-    if vowels.is_empty() {
+    if vlen == 0 {
         return None;
     }
 
-    // Loại bỏ `u` của `qu` và `i` của `gi` nếu sau nó còn nguyên âm
-    if vowels.len() >= 2 && vowels[0] == 1 {
+    let mut start = 0usize;
+    if vlen >= 2 && vowels[0] == 1 {
         let prev = letters[0];
         let first_v = letters[1];
         if ((prev.base == 'q' && first_v.base == 'u') || (prev.base == 'g' && first_v.base == 'i'))
             && first_v.mark == Mark::None
         {
-            vowels.remove(0);
+            start = 1;
         }
     }
 
-    if vowels.is_empty() {
+    let slice = &vowels[start..vlen];
+    if slice.is_empty() {
         return None;
     }
 
-    // Có dấu phụ: lấy chữ cuối cùng trong số đó (`ươ` -> `ơ`)
-    if let Some(&idx) = vowels
-        .iter()
-        .rev()
-        .find(|&&i| letters[i].mark != Mark::None)
-    {
+    if let Some(&idx) = slice.iter().rev().find(|&&i| letters[i].mark != Mark::None) {
         return Some(idx);
     }
 
-    if vowels.len() == 1 {
-        return Some(vowels[0]);
+    if slice.len() == 1 {
+        return Some(slice[0]);
     }
 
-    let last_v = *vowels.last()?;
-    let has_coda = last_v + 1 < letters.len();
-    if has_coda {
+    let last_v = *slice.last()?;
+    if last_v + 1 < letters.len() {
         return Some(last_v);
     }
 
-    if vowels.len() >= 3 {
-        return Some(vowels[1]);
+    if slice.len() >= 3 {
+        return Some(slice[1]);
     }
 
-    // 2 nguyên âm vần mở
-    let v0 = letters[vowels[0]].base;
-    let v1 = letters[vowels[1]].base;
+    let v0 = letters[slice[0]].base;
+    let v1 = letters[slice[1]].base;
     let is_oa_oe_uy = matches!((v0, v1), ('o', 'a') | ('o', 'e') | ('u', 'y'));
 
     if is_oa_oe_uy {
         match style {
-            ToneStyle::Modern => Some(vowels[1]),
-            ToneStyle::Traditional => Some(vowels[0]),
+            ToneStyle::Modern => Some(slice[1]),
+            ToneStyle::Traditional => Some(slice[0]),
         }
     } else {
-        Some(vowels[0])
+        Some(slice[0])
     }
 }
 
@@ -330,7 +399,9 @@ mod tests {
         for s in ["tieng", "ngh", "q", "ưo", "cac", "ă", "tiê"] {
             assert_eq!(c(s), Verdict::Plausible, "{s}");
         }
-        for s in ["càc", "cáe", "ưh", "pz", "gê", "kà", "ễp", "bânn"] {
+        for s in [
+            "càc", "cáe", "ưh", "pz", "gê", "kà", "ễp", "bânn", "giì", "quu",
+        ] {
             assert_eq!(c(s), Verdict::Invalid, "{s}");
         }
     }
