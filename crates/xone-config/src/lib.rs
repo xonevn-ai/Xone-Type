@@ -260,9 +260,20 @@ struct VersionProbe {
     version: Option<u32>,
 }
 
+/// Mô tả lỗi TOML chỉ bằng số dòng. Không dùng thông điệp gốc vì nó trích nguyên văn nội dung file,
+/// có thể là nội dung gõ tắt của người dùng.
+fn describe_toml_error(raw: &str, err: &toml::de::Error) -> String {
+    match err.span().and_then(|span| raw.get(..span.start)) {
+        Some(before) => format!(
+            "File config.toml bị lỗi ở dòng {}",
+            before.matches('\n').count() + 1
+        ),
+        None => "File config.toml bị lỗi".to_string(),
+    }
+}
+
 fn parse_config_str(raw: &str) -> Result<AppConfig, String> {
-    let probe: VersionProbe =
-        toml::from_str(raw).map_err(|e| format!("File config.toml bị hỏng: {e}"))?;
+    let probe: VersionProbe = toml::from_str(raw).map_err(|e| describe_toml_error(raw, &e))?;
     let ver = probe.version.ok_or_else(|| {
         "File config.toml thiếu trường version; đang dùng cấu hình mặc định".to_string()
     })?;
@@ -271,7 +282,7 @@ fn parse_config_str(raw: &str) -> Result<AppConfig, String> {
             "File config.toml có version={ver} mới hơn bản hỗ trợ ({CONFIG_VERSION})"
         ));
     }
-    toml::from_str::<AppConfig>(raw).map_err(|e| format!("File config.toml không hợp lệ: {e}"))
+    toml::from_str::<AppConfig>(raw).map_err(|e| describe_toml_error(raw, &e))
 }
 
 /// Đọc cấu hình tại `path`. Nếu file thiếu, hỏng hoặc version mới hơn thì trả về mặc định và
@@ -467,6 +478,21 @@ mod tests {
         })
         .is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn warning_reports_line_without_leaking_file_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let syntax = "version = 1\n[[snippets]]\nexpansion = \"noi-dung-rieng\" x\n";
+        let wrong_type = "version = 1\nmethod = \"telex\"\nenabled = \"noi-dung-rieng\"\n";
+        for raw in [syntax, wrong_type] {
+            fs::write(&path, raw).unwrap();
+            let status = load_at(&path).unwrap();
+            let warning = status.warning().unwrap();
+            assert!(warning.contains("dòng 3"), "{warning}");
+            assert!(!warning.contains("noi-dung-rieng"), "{warning}");
+        }
     }
 
     #[test]

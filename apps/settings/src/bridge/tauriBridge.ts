@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   EngineConfigState,
@@ -6,6 +6,15 @@ import type {
   SettingsSnapshot,
   SnippetItem,
 } from './types';
+
+/** Tauri từ chối lệnh bằng một chuỗi; giao diện chỉ đọc `Error.message`. */
+async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await tauriInvoke<T>(command, args);
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
 
 export class TauriSettingsBridge implements SettingsBridge {
   getSnapshot(): Promise<SettingsSnapshot> {

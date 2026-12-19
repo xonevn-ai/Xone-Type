@@ -8,6 +8,7 @@ type Id = *mut c_void;
 type Sel = *mut c_void;
 
 const SM_APP_SERVICE_STATUS_ENABLED: isize = 1;
+const SM_APP_SERVICE_STATUS_REQUIRES_APPROVAL: isize = 2;
 
 #[link(name = "ServiceManagement", kind = "framework")]
 extern "C" {}
@@ -62,65 +63,84 @@ unsafe fn with_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Kiểm tra trạng thái hiện tại của `SMAppService.mainApp`.
-pub fn is_autostart_enabled() -> bool {
+/// Kết luận sau khi đăng ký hoặc huỷ, dựa trên trạng thái thật của `SMAppService`.
+fn autostart_outcome(
+    requested: bool,
+    status: isize,
+    os_error: Option<String>,
+) -> Result<bool, String> {
+    let actual = status == SM_APP_SERVICE_STATUS_ENABLED;
+    if actual == requested {
+        return Ok(actual);
+    }
+    if status == SM_APP_SERVICE_STATUS_REQUIRES_APPROVAL {
+        return Err(
+            "macOS đang chặn XONE Type tự khởi động. Hãy bật XONE Type trong mục Đăng nhập của Cài đặt hệ thống; công tắc sẽ tự cập nhật."
+                .into(),
+        );
+    }
+    Err(match os_error {
+        Some(msg) => format!("macOS không cho đổi khởi động cùng máy: {msg}"),
+        None => "macOS không cho đổi khởi động cùng máy.".into(),
+    })
+}
+
+unsafe fn main_app_service() -> Option<(Id, Id)> {
+    let sm_cls = cls(c"SMAppService");
+    if sm_cls.is_null() {
+        return None;
+    }
+    let main_app = send_0(sm_cls, sel(c"mainAppService"));
+    (!main_app.is_null()).then_some((sm_cls, main_app))
+}
+
+/// Trạng thái thật của `SMAppService.mainApp`. Trả `None` khi không chạy trong gói `.app`.
+pub fn autostart_state() -> Option<bool> {
+    let exe = std::env::current_exe().ok()?;
+    if !exe.to_string_lossy().contains(".app/Contents/MacOS/") {
+        return None;
+    }
     unsafe {
         with_autorelease_pool(|| {
-            let sm_cls = cls(c"SMAppService");
-            if sm_cls.is_null() {
-                return false;
-            }
-            let main_app = send_0(sm_cls, sel(c"mainAppService"));
-            if main_app.is_null() {
-                return false;
-            }
-            send_0_isize(main_app, sel(c"status")) == SM_APP_SERVICE_STATUS_ENABLED
+            let (_, main_app) = main_app_service()?;
+            Some(send_0_isize(main_app, sel(c"status")) == SM_APP_SERVICE_STATUS_ENABLED)
         })
     }
 }
 
-/// Bật hoặc tắt đăng nhập cùng hệ thống qua `SMAppService.mainApp`.
-/// Trả về trạng thái thật sau khi thao tác hoặc thông báo lỗi từ macOS.
+/// Bật hoặc tắt khởi động cùng macOS. Khi macOS đòi người dùng duyệt thì mở trang Đăng nhập.
 pub fn set_autostart(enabled: bool) -> Result<bool, String> {
     unsafe {
         with_autorelease_pool(|| {
-            let sm_cls = cls(c"SMAppService");
-            if sm_cls.is_null() {
-                return Err("Không tải được SMAppService trên phiên bản macOS này".into());
-            }
-            let main_app = send_0(sm_cls, sel(c"mainAppService"));
-            if main_app.is_null() {
-                return Err("Không lấy được SMAppService.mainApp".into());
-            }
-
+            let Some((sm_cls, main_app)) = main_app_service() else {
+                return Err("Phiên bản macOS này không hỗ trợ khởi động cùng máy".into());
+            };
             let mut err: Id = null_mut();
             let action = if enabled {
                 sel(c"registerAndReturnError:")
             } else {
                 sel(c"unregisterAndReturnError:")
             };
-            let ok = send_1_err(main_app, action, &mut err);
-            let actual = send_0_isize(main_app, sel(c"status")) == SM_APP_SERVICE_STATUS_ENABLED;
-            if ok {
-                Ok(actual)
-            } else if !err.is_null() {
-                let desc = send_0(err, sel(c"localizedDescription"));
-                let cptr = if desc.is_null() {
-                    null_mut()
-                } else {
-                    send_0_cstr(desc, sel(c"UTF8String")) as *mut c_char
-                };
-                let msg = if cptr.is_null() {
-                    "SMAppService từ chối thay đổi khởi động cùng macOS".to_string()
-                } else {
-                    CStr::from_ptr(cptr).to_string_lossy().into_owned()
-                };
-                Err(msg)
-            } else {
-                Err("Không thể cập nhật khởi động cùng macOS".into())
+            let _ = send_1_err(main_app, action, &mut err);
+            let status = send_0_isize(main_app, sel(c"status"));
+            if enabled && status == SM_APP_SERVICE_STATUS_REQUIRES_APPROVAL {
+                let _ = send_0(sm_cls, sel(c"openSystemSettingsLoginItems"));
             }
+            autostart_outcome(enabled, status, error_description(err))
         })
     }
+}
+
+unsafe fn error_description(err: Id) -> Option<String> {
+    if err.is_null() {
+        return None;
+    }
+    let desc = send_0(err, sel(c"localizedDescription"));
+    if desc.is_null() {
+        return None;
+    }
+    let cptr = send_0_cstr(desc, sel(c"UTF8String"));
+    (!cptr.is_null()).then(|| CStr::from_ptr(cptr).to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -128,7 +148,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reading_autostart_does_not_enable_it_by_default() {
-        let _ = is_autostart_enabled();
+    fn outcome_follows_real_status() {
+        assert_eq!(autostart_outcome(true, 1, None), Ok(true));
+        // Huỷ khi chưa từng đăng ký vẫn là trạng thái mong muốn.
+        assert_eq!(autostart_outcome(false, 3, Some("lỗi".into())), Ok(false));
+        assert_eq!(autostart_outcome(false, 2, None), Ok(false));
+        let pending = autostart_outcome(true, 2, Some("Operation not permitted".into()));
+        assert!(pending.unwrap_err().contains("mục Đăng nhập"));
+        let denied = autostart_outcome(true, 0, Some("bị từ chối".into()));
+        assert!(denied.unwrap_err().contains("bị từ chối"));
+    }
+
+    #[test]
+    fn state_is_unknown_outside_app_bundle() {
+        assert_eq!(autostart_state(), None);
     }
 }

@@ -32,7 +32,7 @@ mod desktop {
 
     #[cfg(target_os = "macos")]
     use xone_os_macos::{
-        autostart::{is_autostart_enabled, set_autostart},
+        autostart::{autostart_state, set_autostart},
         focus::{frontmost_bundle_id, register_app_activation_observer},
         input_source::{
             is_keyboard_layout_active, open_keyboard_settings, register_input_source_observer,
@@ -72,8 +72,8 @@ mod desktop {
     #[cfg(not(target_os = "macos"))]
     fn register_input_source_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
     #[cfg(not(target_os = "macos"))]
-    fn is_autostart_enabled() -> bool {
-        false
+    fn autostart_state() -> Option<bool> {
+        None
     }
     #[cfg(not(target_os = "macos"))]
     fn set_autostart(_enabled: bool) -> Result<bool, String> {
@@ -104,6 +104,9 @@ mod desktop {
         input_source: MenuId,
         quit: MenuId,
     }
+
+    #[cfg(unix)]
+    const IPC_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 
     #[cfg(unix)]
     struct IpcHub {
@@ -155,10 +158,7 @@ mod desktop {
         hub: Arc<IpcHub>,
         proxy: EventLoopProxy<AgentWakeup>,
     ) -> Option<PathBuf> {
-        let listener = match xone_ipc::unix::bind_socket(&sock_path) {
-            Ok(l) => l,
-            Err(_) => return None,
-        };
+        let listener = xone_ipc::unix::bind_socket(&sock_path).ok()?;
         let cleanup_path = sock_path;
 
         let _ = thread::Builder::new()
@@ -170,6 +170,10 @@ mod desktop {
                         Err(_) => break,
                     };
                     if xone_ipc::unix::verify_same_uid(&stream).is_err() {
+                        continue;
+                    }
+                    // Trạng thái được phát từ luồng chính: cửa sổ bị treo không được làm treo menu.
+                    if stream.set_write_timeout(Some(IPC_WRITE_TIMEOUT)).is_err() {
                         continue;
                     }
                     let hub_c = Arc::clone(&hub);
@@ -334,6 +338,7 @@ mod desktop {
         snippets: Vec<SnippetConfig>,
         autostart: bool,
         config_warning: Option<String>,
+        config_revision: u64,
         tap: Option<MacOsTap>,
         tray: Option<TrayIcon>,
         proxy: EventLoopProxy<AgentWakeup>,
@@ -376,6 +381,7 @@ mod desktop {
                 external_ime,
                 disabled_by_timeout: self.disabled_by_timeout,
                 config_warning: self.config_warning.clone(),
+                config_revision: self.config_revision,
             }
         }
 
@@ -472,6 +478,35 @@ mod desktop {
             }) {
                 self.config_warning = Some(err.to_string());
             }
+            self.config_revision += 1;
+        }
+
+        /// Người dùng có thể bật/tắt mục Đăng nhập ngay trong Cài đặt hệ thống.
+        fn sync_autostart_from_system(&mut self) {
+            let Some(actual) = autostart_state() else {
+                return;
+            };
+            if actual == self.autostart || self.config_warning.is_some() {
+                return;
+            }
+            self.autostart = actual;
+            self.persist_autostart();
+            self.sync_menu_and_icon(
+                is_accessibility_trusted(),
+                is_secure_input_enabled(),
+                !is_keyboard_layout_active(),
+            );
+        }
+
+        fn persist_autostart(&mut self) {
+            let actual = self.autostart;
+            if let Err(err) = xone_config::update_default(|stored| {
+                stored.autostart = actual;
+                Ok(())
+            }) {
+                self.config_warning = Some(err.to_string());
+            }
+            self.config_revision += 1;
         }
 
         fn apply_config(&mut self, persist: bool) {
@@ -492,6 +527,7 @@ mod desktop {
             let warning = status.warning().map(str::to_string);
             let loaded: AppConfig = status.config().clone();
             let mut result = Ok(());
+            self.config_revision += 1;
 
             if let Some(ref w) = warning {
                 self.config_warning = Some(w.clone());
@@ -505,22 +541,10 @@ mod desktop {
 
                 if loaded.autostart != self.autostart {
                     match set_autostart(loaded.autostart) {
-                        Ok(actual) => {
-                            self.autostart = actual;
-                            if actual != loaded.autostart {
-                                let _ = xone_config::update_default(|stored| {
-                                    stored.autostart = actual;
-                                    Ok(())
-                                });
-                            }
-                        }
+                        Ok(actual) => self.autostart = actual,
                         Err(err) => {
-                            let actual = is_autostart_enabled();
-                            self.autostart = actual;
-                            let _ = xone_config::update_default(|stored| {
-                                stored.autostart = actual;
-                                Ok(())
-                            });
+                            self.autostart = autostart_state().unwrap_or(false);
+                            self.persist_autostart();
                             result = Err(err);
                         }
                     }
@@ -633,6 +657,7 @@ mod desktop {
                     }
                 }
                 AgentWakeup::FocusChanged => {
+                    self.sync_autostart_from_system();
                     if let Some(tap) = &self.tap {
                         if let Some(app_id) = frontmost_bundle_id() {
                             if app_id != self.last_app {
@@ -692,6 +717,13 @@ mod desktop {
     }
 
     pub fn run() {
+        // Hai agent cùng chạy sẽ xử lý mỗi phím hai lần.
+        #[cfg(unix)]
+        if xone_ipc::default_socket_path().is_ok_and(|p| xone_ipc::unix::get_status(&p).is_ok()) {
+            eprintln!("XONE Type đang chạy.");
+            return;
+        }
+
         #[cfg(target_os = "macos")]
         let event_loop = {
             let mut builder = EventLoop::<AgentWakeup>::with_user_event();
@@ -822,6 +854,7 @@ mod desktop {
             external_ime,
             disabled_by_timeout: false,
             config_warning: config_warning.clone(),
+            config_revision: 0,
         };
         #[cfg(unix)]
         let ipc_hub = Arc::new(IpcHub::new(initial_status));
@@ -835,6 +868,7 @@ mod desktop {
             snippets,
             autostart,
             config_warning,
+            config_revision: 0,
             tap: None,
             tray,
             proxy,
@@ -860,6 +894,7 @@ mod desktop {
         };
 
         app.sync_menu_and_icon(trusted, secure, external_ime);
+        app.sync_autostart_from_system();
         app.try_start_tap();
 
         let _ = event_loop.run_app(&mut app);

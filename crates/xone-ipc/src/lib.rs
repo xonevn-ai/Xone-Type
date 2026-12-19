@@ -41,6 +41,9 @@ pub struct AgentStatus {
     pub external_ime: bool,
     pub disabled_by_timeout: bool,
     pub config_warning: Option<String>,
+    /// Tăng mỗi lần cấu hình đổi, để cửa sổ Cài đặt biết cần đọc lại file.
+    #[serde(default)]
+    pub config_revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +326,7 @@ mod tests {
             external_ime: false,
             disabled_by_timeout: false,
             config_warning: None,
+            config_revision: 0,
         };
         let responses = [
             IpcMessage::Ok { v: IPC_VERSION },
@@ -404,6 +408,7 @@ mod tests {
                             external_ime: false,
                             disabled_by_timeout: false,
                             config_warning: None,
+                            config_revision: 0,
                         },
                     },
                     IpcRequest::SetEnabled { enabled, .. } => IpcMessage::Status {
@@ -415,6 +420,7 @@ mod tests {
                             external_ime: false,
                             disabled_by_timeout: false,
                             config_warning: None,
+                            config_revision: 0,
                         },
                     },
                     IpcRequest::ReloadConfig { .. } => IpcMessage::Ok { v: IPC_VERSION },
