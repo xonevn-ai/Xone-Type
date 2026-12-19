@@ -50,6 +50,12 @@ pub enum IpcRequest {
         symbol_id: String,
         skin_tone: u8,
     },
+    /// Yêu cầu agent dán một sticker XONE hợp lệ theo ID (agent tự đọc tệp trong gói `.app`).
+    InsertSticker {
+        v: u32,
+        sticker_id: String,
+        animated: bool,
+    },
     /// Báo bảng chọn đã đóng bằng Esc để trả tiêu điểm về ứng dụng cũ.
     DismissPicker {
         v: u32,
@@ -67,6 +73,7 @@ impl IpcRequest {
             | Self::SetTrypadActive { v, .. }
             | Self::OpenPicker { v, .. }
             | Self::InsertSymbol { v, .. }
+            | Self::InsertSticker { v, .. }
             | Self::DismissPicker { v } => *v,
         }
     }
@@ -382,6 +389,21 @@ pub mod unix {
         }
     }
 
+    pub fn insert_sticker(path: &Path, sticker_id: &str, animated: bool) -> Result<(), IpcError> {
+        match send_request(
+            path,
+            &IpcRequest::InsertSticker {
+                v: IPC_VERSION,
+                sticker_id: sticker_id.to_string(),
+                animated,
+            },
+        )? {
+            IpcMessage::Ok { .. } => Ok(()),
+            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
+            _ => Err(IpcError::UnsupportedVersion(0)),
+        }
+    }
+
     pub fn dismiss_picker(path: &Path) -> Result<(), IpcError> {
         match send_request(path, &IpcRequest::DismissPicker { v: IPC_VERSION })? {
             IpcMessage::Ok { .. } => Ok(()),
@@ -423,6 +445,11 @@ mod tests {
                 symbol_id: "u_2764_fe0f".into(),
                 skin_tone: 0,
             },
+            IpcRequest::InsertSticker {
+                v: IPC_VERSION,
+                sticker_id: "be-phim-cam-on".into(),
+                animated: true,
+            },
             IpcRequest::DismissPicker { v: IPC_VERSION },
         ];
 
@@ -443,6 +470,8 @@ mod tests {
                 "text",
                 "glyph",
                 "insert",
+                "path",
+                "clipboard",
             ] {
                 assert!(
                     !obj.contains_key(forbidden),
@@ -461,6 +490,7 @@ mod tests {
                 "set_trypad_active",
                 "open_picker",
                 "insert_symbol",
+                "insert_sticker",
                 "dismiss_picker",
             ]
         );
@@ -588,6 +618,7 @@ mod tests {
                     | IpcRequest::SetTrypadActive { .. }
                     | IpcRequest::OpenPicker { .. }
                     | IpcRequest::InsertSymbol { .. }
+                    | IpcRequest::InsertSticker { .. }
                     | IpcRequest::DismissPicker { .. } => IpcMessage::Ok { v: IPC_VERSION },
                 };
                 write_json_line(&mut writer, &resp).unwrap();

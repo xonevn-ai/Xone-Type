@@ -32,6 +32,7 @@ export interface EngineConfigState {
   esc_restore: boolean;
   remember_app_state: boolean;
   emoji_skin_tone: number;
+  sticker_animated: boolean;
 }
 
 export interface ShortcodeItem {
@@ -55,6 +56,7 @@ export interface SymbolItem {
   name_vi: string;
   name_en: string;
   shortcode: string | null;
+  kind?: 'symbol' | 'sticker';
 }
 
 export interface RecentSymbolItem {
@@ -70,6 +72,7 @@ export interface PickerState {
   groups: SymbolGroup[];
   recent: RecentSymbolItem[];
   skin_tone: number;
+  sticker_animated: boolean;
   picker_shortcut: PickerShortcutKind;
   has_target: boolean;
   status: RuntimeStatus;
@@ -152,6 +155,9 @@ export interface SettingsBridge {
     limit: number,
   ): Promise<SymbolItem[]>;
   insertSymbol(symbolId: string, skinTone: number): Promise<void>;
+  getStickerAsset(stickerId: string, kind: 'webp' | 'gif'): Promise<string>;
+  insertSticker(stickerId: string, animated: boolean): Promise<void>;
+  setStickerAnimated(animated: boolean): Promise<boolean>;
   dismissPicker(): Promise<void>;
   setSkinTone(skinTone: number): Promise<number>;
   clearRecentSymbols(): Promise<void>;

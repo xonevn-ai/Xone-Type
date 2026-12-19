@@ -7,7 +7,7 @@
 
 > **Bộ gõ tiếng Việt mã nguồn mở (MIT)** cho **Desktop Windows, macOS và Ubuntu (Linux)** — phát triển và mở nguồn bởi [**XONE Media (`xone.vn`)**](https://xone.vn).
 >
-> *Trạng thái hiện tại (Mốc 0): Đã hoàn thành lõi xử lý âm tiết `xone-ime-core` (Rust thuần, kiểm thử đầy đủ). Cửa sổ Cài đặt Tauri và các adapter hệ điều hành (`macOS`, `Windows`, `Ubuntu IBus`) chưa có trong bản dựng hiện tại và đang được triển khai theo [lộ trình ADR-0004](./docs/adr/0004-workspace-lo-trinh-phat-hanh.md).*
+> *Trạng thái: bản **macOS** (13 trở lên, Apple Silicon và Intel) đã gõ được, có cửa sổ Cài đặt và bảng emoji, đang chuẩn bị phát hành lần đầu. **Windows** và **Ubuntu** chưa dùng được, làm tiếp theo [lộ trình ADR-0004](./docs/adr/0004-workspace-lo-trinh-phat-hanh.md).*
 
 ---
 
@@ -48,6 +48,22 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check
 ```
+
+### Đóng gói bản macOS
+
+Cần thêm Node.js 22 và hai target `aarch64-apple-darwin`, `x86_64-apple-darwin`.
+
+```bash
+npm --prefix apps/settings ci
+
+# Bản thử, ký tạm: ra target/dist/XONE-Type-<phiên bản>-macOS-thu-nghiem.dmg
+XONE_SIGN_IDENTITY="-" ./scripts/release_macos.sh
+
+# Bản phát hành: ký Developer ID, công chứng, gắn vé
+XONE_SIGN_IDENTITY="Developer ID Application: ..." XONE_NOTARY_PROFILE=xone ./scripts/release_macos.sh
+```
+
+Đẩy tag `v<phiên bản>` thì GitHub Actions dựng và tạo bản phát hành **nháp**; người phụ trách tự bấm công bố. Cần các secret `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`.
 
 ---
 
