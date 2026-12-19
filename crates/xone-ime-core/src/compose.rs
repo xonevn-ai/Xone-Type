@@ -32,6 +32,18 @@ fn telex_tone(lower: char) -> Option<Tone> {
     }
 }
 
+fn vni_tone(lower: char) -> Option<Tone> {
+    match lower {
+        '0' => Some(Tone::None),
+        '1' => Some(Tone::Acute),
+        '2' => Some(Tone::Grave),
+        '3' => Some(Tone::Hook),
+        '4' => Some(Tone::Tilde),
+        '5' => Some(Tone::DotBelow),
+        _ => None,
+    }
+}
+
 fn is_qu_u(letters: &[Letter], idx: usize) -> bool {
     idx == 1 && letters[0].base == 'q' && letters[1].base == 'u'
 }
@@ -87,10 +99,7 @@ pub fn compose(strokes: &[char], cfg: &EngineConfig) -> Composed {
         };
     }
 
-    match cfg.method {
-        InputMethod::Telex => compose_telex(strokes, cfg, &raw_text),
-        InputMethod::Vni => compose_literal(strokes, &raw_text),
-    }
+    compose_with_method(strokes, cfg, &raw_text)
 }
 
 fn compose_literal(strokes: &[char], raw_text: &str) -> Composed {
@@ -102,7 +111,60 @@ fn compose_literal(strokes: &[char], raw_text: &str) -> Composed {
     }
 }
 
-fn compose_telex(strokes: &[char], cfg: &EngineConfig, raw_text: &str) -> Composed {
+fn push_quick_consonant_start(letters: &mut Vec<Letter>, ch: char) -> bool {
+    let upper = ch.is_ascii_uppercase();
+    match ch.to_ascii_lowercase() {
+        'f' => {
+            letters.push(Letter::new('p', Mark::None, upper));
+            letters.push(Letter::new('h', Mark::None, false));
+            true
+        }
+        'j' => {
+            letters.push(Letter::new('g', Mark::None, upper));
+            letters.push(Letter::new('i', Mark::None, false));
+            true
+        }
+        'w' => {
+            letters.push(Letter::new('q', Mark::None, upper));
+            letters.push(Letter::new('u', Mark::None, false));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn push_quick_consonant_end(letters: &mut Vec<Letter>, ch: char) -> bool {
+    let Some(&prev) = letters.last() else {
+        return false;
+    };
+    if !prev.is_vowel() {
+        return false;
+    }
+    let upper = ch.is_ascii_uppercase();
+    match ch.to_ascii_lowercase() {
+        'g' => {
+            letters.push(Letter::new('n', Mark::None, upper));
+            letters.push(Letter::new('g', Mark::None, upper));
+            true
+        }
+        'h' => {
+            letters.push(Letter::new('n', Mark::None, upper));
+            letters.push(Letter::new('h', Mark::None, upper));
+            true
+        }
+        'k' => {
+            if prev.base == 'a' && prev.mark == Mark::Breve {
+                return false;
+            }
+            letters.push(Letter::new('c', Mark::None, upper));
+            letters.push(Letter::new('h', Mark::None, upper));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn compose_with_method(strokes: &[char], cfg: &EngineConfig, raw_text: &str) -> Composed {
     let mut letters: Vec<Letter> = Vec::with_capacity(strokes.len());
     let mut tone = Tone::None;
     let mut locked = false;
@@ -116,13 +178,26 @@ fn compose_telex(strokes: &[char], cfg: &EngineConfig, raw_text: &str) -> Compos
         }
 
         let lower = ch.to_ascii_lowercase();
+
+        // Tốc ký phụ âm đầu
+        if letters.is_empty()
+            && cfg.quick_consonant_start
+            && push_quick_consonant_start(&mut letters, ch)
+        {
+            continue;
+        }
+
         let has_vowel = letters.iter().any(|l| l.is_vowel());
         let currently_viable =
             classify_normalized(&letters, tone, explicit_u_horn) != Verdict::Invalid;
 
-        // 1. Phím thanh (s, f, r, x, j, z) khi đã có nguyên âm
+        // 1. Phím thanh khi đã có nguyên âm
         if has_vowel && currently_viable {
-            if let Some(t) = telex_tone(lower) {
+            let tone_key = match cfg.method {
+                InputMethod::Telex => telex_tone(lower),
+                InputMethod::Vni => vni_tone(lower),
+            };
+            if let Some(t) = tone_key {
                 if t == Tone::None {
                     if tone != Tone::None {
                         tone = Tone::None;
@@ -146,52 +221,119 @@ fn compose_telex(strokes: &[char], cfg: &EngineConfig, raw_text: &str) -> Compos
             }
         }
 
-        // 2. `d` khi chữ đầu là `d/đ`
-        if currently_viable && lower == 'd' && !letters.is_empty() && letters[0].base == 'd' {
-            if letters[0].mark == Mark::Stroke {
-                letters[0].mark = Mark::None;
-                letters.push(Letter::plain(ch));
-                locked = true;
-                continue;
-            }
-            if letters[0].mark == Mark::None {
-                let mut trial = letters.clone();
-                trial[0].mark = Mark::Stroke;
-                if classify_normalized(&trial, tone, explicit_u_horn) != Verdict::Invalid {
-                    letters = trial;
+        match cfg.method {
+            InputMethod::Telex => {
+                // 2. `d` khi chữ đầu là `d/đ`
+                if currently_viable && lower == 'd' && !letters.is_empty() && letters[0].base == 'd'
+                {
+                    if letters[0].mark == Mark::Stroke {
+                        letters[0].mark = Mark::None;
+                        letters.push(Letter::plain(ch));
+                        locked = true;
+                        continue;
+                    }
+                    if letters[0].mark == Mark::None {
+                        let mut trial = letters.clone();
+                        trial[0].mark = Mark::Stroke;
+                        if classify_normalized(&trial, tone, explicit_u_horn) != Verdict::Invalid {
+                            letters = trial;
+                            continue;
+                        }
+                    }
+                }
+
+                // 3. Phím dấu phụ mũ: `a`, `e`, `o`
+                if currently_viable
+                    && matches!(lower, 'a' | 'e' | 'o')
+                    && try_circumflex(&mut letters, lower, ch, tone, explicit_u_horn, &mut locked)
+                {
                     continue;
+                }
+
+                // 4. Phím `w`
+                if currently_viable
+                    && lower == 'w'
+                    && try_telex_w(
+                        &mut letters,
+                        ch,
+                        tone,
+                        &mut explicit_u_horn,
+                        &mut standalone_w_idx,
+                        &mut locked,
+                    )
+                {
+                    continue;
+                }
+            }
+            InputMethod::Vni => {
+                if currently_viable {
+                    match lower {
+                        '6' => {
+                            let mut applied = false;
+                            for target in ['a', 'e', 'o'] {
+                                if try_circumflex(
+                                    &mut letters,
+                                    target,
+                                    ch,
+                                    tone,
+                                    explicit_u_horn,
+                                    &mut locked,
+                                ) {
+                                    applied = true;
+                                    break;
+                                }
+                            }
+                            if applied {
+                                continue;
+                            }
+                        }
+                        '7' => {
+                            if try_vni_horn(
+                                &mut letters,
+                                ch,
+                                tone,
+                                &mut explicit_u_horn,
+                                &mut locked,
+                            ) {
+                                continue;
+                            }
+                        }
+                        '8' => {
+                            if try_vni_breve(&mut letters, ch, tone, explicit_u_horn, &mut locked) {
+                                continue;
+                            }
+                        }
+                        '9' if !letters.is_empty() && letters[0].base == 'd' => {
+                            if letters[0].mark == Mark::Stroke {
+                                letters[0].mark = Mark::None;
+                                letters.push(Letter::plain(ch));
+                                locked = true;
+                                continue;
+                            }
+                            if letters[0].mark == Mark::None {
+                                let mut trial = letters.clone();
+                                trial[0].mark = Mark::Stroke;
+                                if classify_normalized(&trial, tone, explicit_u_horn)
+                                    != Verdict::Invalid
+                                {
+                                    letters = trial;
+                                    continue;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
 
-        // 3. Phím dấu phụ mũ: `a`, `e`, `o`
-        if currently_viable && matches!(lower, 'a' | 'e' | 'o') {
-            if let Some(handled) =
-                try_circumflex(&mut letters, lower, ch, tone, explicit_u_horn, &mut locked)
-            {
-                if handled {
-                    continue;
-                }
-            }
+        // Tốc ký phụ âm cuối (`g -> ng`, `h -> nh`, `k -> ch`)
+        if currently_viable && cfg.quick_consonant_end && push_quick_consonant_end(&mut letters, ch)
+        {
+            continue;
         }
 
-        // 4. Phím `w`
-        if currently_viable && lower == 'w' {
-            if let Some(handled) = try_telex_w(
-                &mut letters,
-                ch,
-                tone,
-                &mut explicit_u_horn,
-                &mut standalone_w_idx,
-                &mut locked,
-            ) {
-                if handled {
-                    continue;
-                }
-            }
-        }
-
-        // 5. Nối chữ thường
+        // Nối chữ thường
         letters.push(Letter::plain(ch));
     }
 
@@ -230,7 +372,7 @@ fn try_circumflex(
     tone: Tone,
     explicit_u_horn: bool,
     locked: &mut bool,
-) -> Option<bool> {
+) -> bool {
     for i in (0..letters.len()).rev() {
         if letters[i].base != target {
             continue;
@@ -239,18 +381,115 @@ fn try_circumflex(
             letters[i].mark = Mark::None;
             letters.push(Letter::plain(raw_ch));
             *locked = true;
-            return Some(true);
+            return true;
         }
         if letters[i].mark == Mark::None {
             let mut trial = letters.clone();
             trial[i].mark = Mark::Circumflex;
             if classify_normalized(&trial, tone, explicit_u_horn) != Verdict::Invalid {
                 *letters = trial;
-                return Some(true);
+                return true;
             }
         }
     }
-    None
+    false
+}
+
+fn try_vni_breve(
+    letters: &mut Vec<Letter>,
+    raw_ch: char,
+    tone: Tone,
+    explicit_u_horn: bool,
+    locked: &mut bool,
+) -> bool {
+    for i in (0..letters.len()).rev() {
+        if letters[i].base != 'a' {
+            continue;
+        }
+        if letters[i].mark == Mark::Breve {
+            letters[i].mark = Mark::None;
+            letters.push(Letter::plain(raw_ch));
+            *locked = true;
+            return true;
+        }
+        if letters[i].mark == Mark::None {
+            let mut trial = letters.clone();
+            trial[i].mark = Mark::Breve;
+            if classify_normalized(&trial, tone, explicit_u_horn) != Verdict::Invalid {
+                *letters = trial;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn try_vni_horn(
+    letters: &mut Vec<Letter>,
+    raw_ch: char,
+    tone: Tone,
+    explicit_u_horn: &mut bool,
+    locked: &mut bool,
+) -> bool {
+    // Cụm `uo` (không tính `u` của `qu`)
+    for i in (0..letters.len().saturating_sub(1)).rev() {
+        if is_qu_u(letters, i) {
+            continue;
+        }
+        if letters[i].base == 'u' && letters[i + 1].base == 'o' {
+            if letters[i].mark == Mark::Horn && letters[i + 1].mark == Mark::Horn {
+                letters[i].mark = Mark::None;
+                letters[i + 1].mark = Mark::None;
+                letters.push(Letter::plain(raw_ch));
+                *locked = true;
+                return true;
+            }
+            let mut trial = letters.clone();
+            trial[i].mark = Mark::Horn;
+            trial[i + 1].mark = Mark::Horn;
+            if classify_normalized(&trial, tone, false) != Verdict::Invalid {
+                *letters = trial;
+                *explicit_u_horn = false;
+                return true;
+            }
+        }
+    }
+
+    for i in (0..letters.len()).rev() {
+        if !letters[i].is_vowel() {
+            continue;
+        }
+        match (letters[i].base, letters[i].mark) {
+            ('o', Mark::Horn) | ('u', Mark::Horn) => {
+                letters[i].mark = Mark::None;
+                letters.push(Letter::plain(raw_ch));
+                *locked = true;
+                return true;
+            }
+            ('o', Mark::None) => {
+                let mut trial = letters.clone();
+                trial[i].mark = Mark::Horn;
+                if classify_normalized(&trial, tone, *explicit_u_horn) != Verdict::Invalid {
+                    *letters = trial;
+                    return true;
+                }
+            }
+            ('u', Mark::None) => {
+                if is_qu_u(letters, i) {
+                    continue;
+                }
+                let mut trial = letters.clone();
+                trial[i].mark = Mark::Horn;
+                if classify_normalized(&trial, tone, true) != Verdict::Invalid {
+                    *letters = trial;
+                    *explicit_u_horn = true;
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn try_telex_w(
@@ -260,13 +499,13 @@ fn try_telex_w(
     explicit_u_horn: &mut bool,
     standalone_w_idx: &mut Option<usize>,
     locked: &mut bool,
-) -> Option<bool> {
+) -> bool {
     // Kiểm tra lặp `w` trên `ư` được tạo từ `w` đứng một mình hoặc sau phụ âm
     if let Some(idx) = *standalone_w_idx {
         if idx + 1 == letters.len() && letters[idx].base == 'u' && letters[idx].mark == Mark::Horn {
             letters[idx] = Letter::plain(if letters[idx].upper { 'W' } else { 'w' });
             *locked = true;
-            return Some(true);
+            return true;
         }
     }
 
@@ -281,7 +520,7 @@ fn try_telex_w(
                 letters[i + 1].mark = Mark::None;
                 letters.push(Letter::plain(raw_ch));
                 *locked = true;
-                return Some(true);
+                return true;
             }
             let mut trial = letters.clone();
             trial[i].mark = Mark::Horn;
@@ -289,7 +528,7 @@ fn try_telex_w(
             if classify_normalized(&trial, tone, false) != Verdict::Invalid {
                 *letters = trial;
                 *explicit_u_horn = false;
-                return Some(true);
+                return true;
             }
         }
     }
@@ -304,14 +543,14 @@ fn try_telex_w(
                 letters[i].mark = Mark::None;
                 letters.push(Letter::plain(raw_ch));
                 *locked = true;
-                return Some(true);
+                return true;
             }
             ('a', Mark::None) => {
                 let mut trial = letters.clone();
                 trial[i].mark = Mark::Breve;
                 if classify_normalized(&trial, tone, *explicit_u_horn) != Verdict::Invalid {
                     *letters = trial;
-                    return Some(true);
+                    return true;
                 }
             }
             ('o', Mark::None) => {
@@ -319,7 +558,7 @@ fn try_telex_w(
                 trial[i].mark = Mark::Horn;
                 if classify_normalized(&trial, tone, *explicit_u_horn) != Verdict::Invalid {
                     *letters = trial;
-                    return Some(true);
+                    return true;
                 }
             }
             ('u', Mark::None) => {
@@ -331,7 +570,7 @@ fn try_telex_w(
                 if classify_normalized(&trial, tone, true) != Verdict::Invalid {
                     *letters = trial;
                     *explicit_u_horn = true;
-                    return Some(true);
+                    return true;
                 }
             }
             _ => {}
@@ -347,9 +586,9 @@ fn try_telex_w(
             *standalone_w_idx = Some(letters.len());
             *letters = trial;
             *explicit_u_horn = true;
-            return Some(true);
+            return true;
         }
     }
 
-    None
+    false
 }
