@@ -53,9 +53,9 @@ mod desktop {
     #[cfg(not(target_os = "macos"))]
     fn register_app_activation_observer(_cb: Box<dyn Fn() + Send + Sync>) {}
 
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone)]
     pub enum AgentWakeup {
-        Menu,
+        Menu(MenuId),
         FocusChanged,
         Tap(TapNotice),
     }
@@ -209,38 +209,35 @@ mod desktop {
 
         fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AgentWakeup) {
             match event {
-                AgentWakeup::Menu => {
-                    while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                        if ev.id == self.ids.quit {
-                            self.tap.take();
-                            event_loop.exit();
-                            return;
-                        } else if ev.id == self.ids.toggle_enabled {
-                            self.cfg.enabled = !self.cfg.enabled;
-                            self.apply_config();
-                        } else if ev.id == self.ids.method_telex {
-                            self.cfg.method = InputMethod::Telex;
-                            self.apply_config();
-                        } else if ev.id == self.ids.method_vni {
-                            self.cfg.method = InputMethod::Vni;
-                            self.apply_config();
-                        } else if ev.id == self.ids.tone_modern {
-                            self.cfg.tone_style = ToneStyle::Modern;
-                            self.apply_config();
-                        } else if ev.id == self.ids.tone_trad {
-                            self.cfg.tone_style = ToneStyle::Traditional;
-                            self.apply_config();
-                        } else if ev.id == self.ids.permission {
-                            if self.disabled_by_timeout {
-                                self.disabled_by_timeout = false;
-                                self.try_start_tap();
-                                self.sync_menu_and_icon(
-                                    is_accessibility_trusted(),
-                                    is_secure_input_enabled(),
-                                );
-                            } else if !is_accessibility_trusted() {
-                                open_accessibility_settings();
-                            }
+                AgentWakeup::Menu(id) => {
+                    if id == self.ids.quit {
+                        self.tap.take();
+                        event_loop.exit();
+                    } else if id == self.ids.toggle_enabled {
+                        self.cfg.enabled = !self.cfg.enabled;
+                        self.apply_config();
+                    } else if id == self.ids.method_telex {
+                        self.cfg.method = InputMethod::Telex;
+                        self.apply_config();
+                    } else if id == self.ids.method_vni {
+                        self.cfg.method = InputMethod::Vni;
+                        self.apply_config();
+                    } else if id == self.ids.tone_modern {
+                        self.cfg.tone_style = ToneStyle::Modern;
+                        self.apply_config();
+                    } else if id == self.ids.tone_trad {
+                        self.cfg.tone_style = ToneStyle::Traditional;
+                        self.apply_config();
+                    } else if id == self.ids.permission {
+                        if self.disabled_by_timeout {
+                            self.disabled_by_timeout = false;
+                            self.try_start_tap();
+                            self.sync_menu_and_icon(
+                                is_accessibility_trusted(),
+                                is_secure_input_enabled(),
+                            );
+                        } else if !is_accessibility_trusted() {
+                            open_accessibility_settings();
                         }
                     }
                 }
@@ -298,8 +295,8 @@ mod desktop {
 
         let proxy = event_loop.create_proxy();
         let menu_proxy = proxy.clone();
-        MenuEvent::set_event_handler(Some(move |_| {
-            let _ = menu_proxy.send_event(AgentWakeup::Menu);
+        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+            let _ = menu_proxy.send_event(AgentWakeup::Menu(ev.id));
         }));
 
         let focus_proxy = proxy.clone();
