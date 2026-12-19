@@ -2,9 +2,9 @@
 //! Trên hệ điều hành khác ngoài macOS, crate chỉ cung cấp stub rỗng để CI biên dịch sạch.
 
 #[cfg(target_os = "macos")]
-mod ffi;
-#[cfg(target_os = "macos")]
 pub mod autostart;
+#[cfg(target_os = "macos")]
+mod ffi;
 #[cfg(target_os = "macos")]
 pub mod focus;
 #[cfg(target_os = "macos")]
