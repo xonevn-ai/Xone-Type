@@ -11,6 +11,7 @@ mod icon;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop {
+    use std::collections::HashMap;
     #[cfg(unix)]
     use std::io::BufReader;
     #[cfg(unix)]
@@ -29,11 +30,15 @@ mod desktop {
     use winit::application::ApplicationHandler;
     use winit::event::WindowEvent;
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-    use xone_config::{AppConfig, SnippetConfig};
-    use xone_ime_core::{EngineConfig, InputMethod, ToneStyle};
+    use xone_config::{
+        AppConfig, AppStateConfig, SnippetConfig, ToggleShortcut as ConfigToggleShortcut,
+        WordExceptionConfig,
+    };
+    use xone_ime_core::{EngineConfig, InputMethod, ToneStyle, Winner};
     use xone_ipc::AgentStatus;
     #[cfg(unix)]
     use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
+    use xone_session::{SessionOptions, ToggleShortcut as SessionToggleShortcut};
 
     #[cfg(target_os = "macos")]
     use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
@@ -320,6 +325,39 @@ mod desktop {
             .collect()
     }
 
+    fn enabled_exceptions(exceptions: &[WordExceptionConfig]) -> Vec<(String, Winner)> {
+        exceptions
+            .iter()
+            .filter(|e| e.enabled && !e.word.trim().is_empty())
+            .map(|e| (e.word.clone(), e.winner.into()))
+            .collect()
+    }
+
+    fn app_states_map(entries: &[AppStateConfig]) -> HashMap<String, bool> {
+        entries
+            .iter()
+            .filter(|e| !e.app_id.trim().is_empty())
+            .map(|e| (e.app_id.clone(), e.enabled))
+            .collect()
+    }
+
+    fn to_session_options(
+        toggle_shortcut: ConfigToggleShortcut,
+        esc_restore: bool,
+        remember_app_state: bool,
+    ) -> SessionOptions {
+        let sc = match toggle_shortcut {
+            ConfigToggleShortcut::CtrlShift => SessionToggleShortcut::CtrlShift,
+            ConfigToggleShortcut::DoubleShift => SessionToggleShortcut::DoubleShift,
+            ConfigToggleShortcut::Disabled => SessionToggleShortcut::Disabled,
+        };
+        SessionOptions {
+            toggle_shortcut: sc,
+            esc_restore,
+            remember_app_state,
+        }
+    }
+
     fn open_settings_window() {
         #[cfg(target_os = "macos")]
         {
@@ -346,6 +384,11 @@ mod desktop {
     struct AgentApp {
         cfg: EngineConfig,
         snippets: Vec<SnippetConfig>,
+        word_exceptions: Vec<WordExceptionConfig>,
+        app_states: Vec<AppStateConfig>,
+        toggle_shortcut: ConfigToggleShortcut,
+        esc_restore: bool,
+        remember_app_state: bool,
         autostart: bool,
         config_warning: Option<String>,
         config_revision: u64,
@@ -396,6 +439,8 @@ mod desktop {
         }
 
         fn sync_menu_and_icon(&mut self, trusted: bool, secure: bool, external_ime: bool) {
+            self.item_enabled
+                .set_text(super::enabled_menu_label(self.toggle_shortcut));
             self.item_enabled.set_checked(self.cfg.enabled);
             self.item_telex
                 .set_checked(self.cfg.method == InputMethod::Telex);
@@ -466,14 +511,34 @@ mod desktop {
                 }),
             );
             if let Ok(tap) = tap_res {
+                tap.set_session_options(to_session_options(
+                    self.toggle_shortcut,
+                    self.esc_restore,
+                    self.remember_app_state,
+                ));
+                tap.replace_macros(enabled_macros(&self.snippets));
+                tap.replace_word_overrides(enabled_exceptions(&self.word_exceptions));
+                tap.replace_app_states(app_states_map(&self.app_states));
                 if let Some(app_id) = frontmost_bundle_id() {
                     self.last_app = app_id.clone();
-                    tap.set_current_app(app_id);
+                    if let Some(new_enabled) = tap.set_current_app(app_id) {
+                        self.cfg.enabled = new_enabled;
+                    }
                 }
                 tap.set_secure_input(is_secure_input_enabled());
                 tap.set_external_ime(!is_keyboard_layout_active());
-                tap.replace_macros(enabled_macros(&self.snippets));
                 self.tap = Some(tap);
+            }
+        }
+
+        fn record_current_app_toggle(&mut self, enabled: bool) {
+            if !self.remember_app_state {
+                return;
+            }
+            if super::record_app_state_entry(&mut self.app_states, &self.last_app, enabled) {
+                if let Some(tap) = &self.tap {
+                    tap.replace_app_states(app_states_map(&self.app_states));
+                }
             }
         }
 
@@ -482,8 +547,13 @@ mod desktop {
                 return;
             }
             let cfg = self.cfg;
+            let app_states = self.app_states.clone();
+            let save_apps = self.remember_app_state;
             if let Err(err) = xone_config::update_default(|stored| {
                 stored.apply_engine_config(cfg);
+                if save_apps {
+                    stored.app_states = app_states;
+                }
                 Ok(())
             }) {
                 self.config_warning = Some(err.to_string());
@@ -543,11 +613,21 @@ mod desktop {
                 self.config_warning = Some(w.clone());
                 self.cfg = loaded.to_engine_config();
                 self.snippets = loaded.snippets;
+                self.word_exceptions = loaded.word_exceptions;
+                self.app_states = loaded.app_states;
+                self.toggle_shortcut = loaded.toggle_shortcut;
+                self.esc_restore = loaded.esc_restore;
+                self.remember_app_state = loaded.remember_app_state;
                 result = Err(w.clone());
             } else {
                 self.config_warning = None;
                 self.cfg = loaded.to_engine_config();
                 self.snippets = loaded.snippets;
+                self.word_exceptions = loaded.word_exceptions;
+                self.app_states = loaded.app_states;
+                self.toggle_shortcut = loaded.toggle_shortcut;
+                self.esc_restore = loaded.esc_restore;
+                self.remember_app_state = loaded.remember_app_state;
 
                 if loaded.autostart != self.autostart {
                     match set_autostart(loaded.autostart) {
@@ -563,7 +643,14 @@ mod desktop {
 
             if let Some(tap) = &self.tap {
                 tap.set_config(self.cfg);
+                tap.set_session_options(to_session_options(
+                    self.toggle_shortcut,
+                    self.esc_restore,
+                    self.remember_app_state,
+                ));
                 tap.replace_macros(enabled_macros(&self.snippets));
+                tap.replace_word_overrides(enabled_exceptions(&self.word_exceptions));
+                tap.replace_app_states(app_states_map(&self.app_states));
             }
 
             let trusted = is_accessibility_trusted();
@@ -637,6 +724,7 @@ mod desktop {
                         open_settings_window();
                     } else if id == self.ids.toggle_enabled {
                         self.cfg.enabled = !self.cfg.enabled;
+                        self.record_current_app_toggle(self.cfg.enabled);
                         self.apply_config(true);
                     } else if id == self.ids.method_telex {
                         self.cfg.method = InputMethod::Telex;
@@ -668,13 +756,23 @@ mod desktop {
                 }
                 AgentWakeup::FocusChanged => {
                     self.sync_autostart_from_system();
+                    let mut toggled = None;
                     if let Some(tap) = &self.tap {
                         if let Some(app_id) = frontmost_bundle_id() {
                             if app_id != self.last_app {
                                 self.last_app = app_id.clone();
-                                tap.set_current_app(app_id);
+                                toggled = tap.set_current_app(app_id);
                             }
                         }
+                    }
+                    if let Some(new_enabled) = toggled {
+                        self.cfg.enabled = new_enabled;
+                        self.persist_engine_config();
+                        self.sync_menu_and_icon(
+                            is_accessibility_trusted(),
+                            is_secure_input_enabled(),
+                            !is_keyboard_layout_active(),
+                        );
                     }
                 }
                 AgentWakeup::InputSourceChanged => {
@@ -683,6 +781,7 @@ mod desktop {
                 AgentWakeup::Tap(notice) => match notice {
                     TapNotice::ToggledEnabled(enabled) => {
                         self.cfg.enabled = enabled;
+                        self.record_current_app_toggle(enabled);
                         self.persist_engine_config();
                         self.sync_menu_and_icon(
                             is_accessibility_trusted(),
@@ -705,7 +804,12 @@ mod desktop {
                     let _ = reply.send(res);
                 }
                 AgentWakeup::IpcSetEnabled { enabled, reply } => {
+                    if enabled && self.disabled_by_timeout {
+                        self.disabled_by_timeout = false;
+                        self.try_start_tap();
+                    }
                     self.cfg.enabled = enabled;
+                    self.record_current_app_toggle(enabled);
                     self.apply_config(true);
                     let status = self.current_status(
                         is_accessibility_trusted(),
@@ -771,10 +875,20 @@ mod desktop {
         };
         let cfg = app_cfg.to_engine_config();
         let snippets = app_cfg.snippets.clone();
+        let word_exceptions = app_cfg.word_exceptions.clone();
+        let app_states = app_cfg.app_states.clone();
+        let toggle_shortcut = app_cfg.toggle_shortcut;
+        let esc_restore = app_cfg.esc_restore;
+        let remember_app_state = app_cfg.remember_app_state;
         let autostart = app_cfg.autostart;
 
         let item_settings = MenuItem::new("Cài đặt…", true, None);
-        let item_enabled = CheckMenuItem::new("Bật tiếng Việt (⌃⇧)", true, cfg.enabled, None);
+        let item_enabled = CheckMenuItem::new(
+            super::enabled_menu_label(toggle_shortcut),
+            true,
+            cfg.enabled,
+            None,
+        );
         let item_telex = CheckMenuItem::new(
             "Kiểu gõ: Telex",
             true,
@@ -876,6 +990,11 @@ mod desktop {
         let mut app = AgentApp {
             cfg,
             snippets,
+            word_exceptions,
+            app_states,
+            toggle_shortcut,
+            esc_restore,
+            remember_app_state,
             autostart,
             config_warning,
             config_revision: 0,
@@ -909,6 +1028,42 @@ mod desktop {
 
         let _ = event_loop.run_app(&mut app);
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn enabled_menu_label(shortcut: xone_config::ToggleShortcut) -> &'static str {
+    match shortcut {
+        xone_config::ToggleShortcut::CtrlShift => "Bật tiếng Việt (⌃⇧)",
+        xone_config::ToggleShortcut::DoubleShift => "Bật tiếng Việt (Nhấn đúp ⇧)",
+        xone_config::ToggleShortcut::Disabled => "Bật tiếng Việt",
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn record_app_state_entry(
+    entries: &mut Vec<xone_config::AppStateConfig>,
+    app_id: &str,
+    enabled: bool,
+) -> bool {
+    let clean = app_id.trim();
+    if clean.is_empty() || clean == "vn.xone.type" || clean == "vn.xone.type.settings" {
+        return false;
+    }
+    if let Some(existing) = entries.iter_mut().find(|e| e.app_id == clean) {
+        if existing.enabled == enabled {
+            return false;
+        }
+        existing.enabled = enabled;
+    } else {
+        entries.insert(
+            0,
+            xone_config::AppStateConfig {
+                app_id: clean.to_string(),
+                enabled,
+            },
+        );
+    }
+    true
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -1031,5 +1186,44 @@ mod tests {
                 menu_needs_sync: true,
             }
         );
+    }
+
+    #[test]
+    fn menu_label_matches_selected_shortcut() {
+        assert_eq!(
+            enabled_menu_label(xone_config::ToggleShortcut::CtrlShift),
+            "Bật tiếng Việt (⌃⇧)"
+        );
+        assert_eq!(
+            enabled_menu_label(xone_config::ToggleShortcut::DoubleShift),
+            "Bật tiếng Việt (Nhấn đúp ⇧)"
+        );
+        assert_eq!(
+            enabled_menu_label(xone_config::ToggleShortcut::Disabled),
+            "Bật tiếng Việt"
+        );
+    }
+
+    #[test]
+    fn record_app_state_ignores_self_and_updates_existing_app() {
+        let mut entries = Vec::new();
+        assert!(!record_app_state_entry(
+            &mut entries,
+            "vn.xone.type.settings",
+            false
+        ));
+        assert!(record_app_state_entry(
+            &mut entries,
+            "com.apple.Notes",
+            false
+        ));
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].enabled);
+        assert!(record_app_state_entry(
+            &mut entries,
+            "com.apple.Notes",
+            true
+        ));
+        assert!(entries[0].enabled);
     }
 }

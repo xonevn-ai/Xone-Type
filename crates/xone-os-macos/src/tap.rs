@@ -3,6 +3,7 @@
 //! - Khôi phục khi `Mutex<Session>` bị nhiễm độc (poisoned)
 //! - Không gọi `AXIsProcessTrusted` trong callback
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
@@ -11,8 +12,8 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use xone_ime_core::EngineConfig;
-use xone_session::{Session, SessionAction, SessionEvent};
+use xone_ime_core::{EngineConfig, Winner};
+use xone_session::{Session, SessionAction, SessionEvent, SessionOptions};
 
 use crate::ffi::{
     cf_mach_port_create_run_loop_source, cf_mach_port_invalidate, cf_release, cf_retain,
@@ -343,8 +344,25 @@ impl MacOsTap {
         lock_session_recover(&self.shared.session).replace_macros(items);
     }
 
-    pub fn set_current_app(&self, app_id: String) {
-        lock_session_recover(&self.shared.session).handle(SessionEvent::FocusChanged { app_id });
+    pub fn set_session_options(&self, options: SessionOptions) {
+        lock_session_recover(&self.shared.session).set_options(options);
+    }
+
+    pub fn replace_word_overrides(&self, items: Vec<(String, Winner)>) {
+        lock_session_recover(&self.shared.session).replace_word_overrides(items);
+    }
+
+    pub fn replace_app_states(&self, items: HashMap<String, bool>) {
+        lock_session_recover(&self.shared.session).replace_app_states(items);
+    }
+
+    pub fn set_current_app(&self, app_id: String) -> Option<bool> {
+        match lock_session_recover(&self.shared.session)
+            .handle(SessionEvent::FocusChanged { app_id })
+        {
+            SessionAction::ToggledEnabled(enabled) => Some(enabled),
+            _ => None,
+        }
     }
 
     pub fn set_secure_input(&self, active: bool) {

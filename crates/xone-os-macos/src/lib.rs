@@ -2,6 +2,8 @@
 //! Trên hệ điều hành khác ngoài macOS, crate chỉ cung cấp stub rỗng để CI biên dịch sạch.
 
 #[cfg(target_os = "macos")]
+pub mod apps;
+#[cfg(target_os = "macos")]
 pub mod autostart;
 #[cfg(target_os = "macos")]
 mod ffi;
@@ -22,7 +24,9 @@ pub mod tap;
 
 #[cfg(not(target_os = "macos"))]
 pub mod stub {
-    use xone_ime_core::EngineConfig;
+    use std::collections::HashMap;
+    use xone_ime_core::{EngineConfig, Winner};
+    use xone_session::SessionOptions;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TapNotice {
@@ -44,7 +48,12 @@ pub mod stub {
         pub fn set_config(&self, _cfg: EngineConfig) {}
         pub fn add_macro(&self, _trigger: &str, _expansion: &str) {}
         pub fn replace_macros(&self, _items: Vec<(String, String)>) {}
-        pub fn set_current_app(&self, _app_id: String) {}
+        pub fn set_session_options(&self, _options: SessionOptions) {}
+        pub fn replace_word_overrides(&self, _items: Vec<(String, Winner)>) {}
+        pub fn replace_app_states(&self, _items: HashMap<String, bool>) {}
+        pub fn set_current_app(&self, _app_id: String) -> Option<bool> {
+            None
+        }
         pub fn set_secure_input(&self, _active: bool) {}
         pub fn set_external_ime(&self, _active: bool) {}
         pub fn set_inject_vk(&self, _vk: u16) {}
@@ -56,6 +65,28 @@ pub mod stub {
 
 #[cfg(not(target_os = "macos"))]
 pub use stub::{MacOsTap, TapNotice};
+
+#[cfg(target_os = "macos")]
+pub use apps::{fallback_app_name, resolve_app_info};
+
+#[cfg(not(target_os = "macos"))]
+pub fn fallback_app_name(bundle_id: &str) -> String {
+    let trimmed = bundle_id.trim();
+    if trimmed.is_empty() {
+        return "Ứng dụng không rõ".to_string();
+    }
+    trimmed
+        .rsplit('.')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn resolve_app_info(bundle_id: &str) -> (String, Option<String>) {
+    (fallback_app_name(bundle_id), None)
+}
 
 pub mod benchmark {
     pub struct BenchmarkWord {
