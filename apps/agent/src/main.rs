@@ -15,16 +15,12 @@ mod icon;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop {
     use std::collections::HashMap;
-    #[cfg(unix)]
     use std::io::BufReader;
-    #[cfg(unix)]
     use std::path::PathBuf;
     #[cfg(target_os = "macos")]
     use std::process::Command;
     use std::sync::mpsc;
-    #[cfg(unix)]
     use std::sync::{Arc, Mutex};
-    #[cfg(unix)]
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -39,7 +35,6 @@ mod desktop {
     };
     use xone_ime_core::{EngineConfig, InputMethod, ToneStyle, Winner};
     use xone_ipc::AgentStatus;
-    #[cfg(unix)]
     use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
     use xone_session::{
         is_own_app, PickerShortcut as SessionPickerShortcut, SessionOptions,
@@ -123,8 +118,6 @@ mod desktop {
         Err("Chưa hỗ trợ autostart trên hệ điều hành này".into())
     }
 
-    // Windows chưa có kênh điều khiển (named pipe làm ở mốc Windows) nên chưa tạo hai biến thể Ipc*.
-    #[cfg_attr(not(unix), expect(dead_code))]
     #[derive(Debug)]
     pub enum AgentWakeup {
         Menu(MenuId),
@@ -175,16 +168,13 @@ mod desktop {
         quit: MenuId,
     }
 
-    #[cfg(unix)]
     const IPC_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 
-    #[cfg(unix)]
     struct IpcHub {
         status: Mutex<AgentStatus>,
-        subscribers: Mutex<Vec<std::os::unix::net::UnixStream>>,
+        subscribers: Mutex<Vec<xone_ipc::local::Stream>>,
     }
 
-    #[cfg(unix)]
     impl IpcHub {
         fn new(initial: AgentStatus) -> Self {
             Self {
@@ -227,13 +217,12 @@ mod desktop {
         }
     }
 
-    #[cfg(unix)]
     fn start_ipc_server(
         sock_path: PathBuf,
         hub: Arc<IpcHub>,
         proxy: EventLoopProxy<AgentWakeup>,
     ) -> Option<PathBuf> {
-        let listener = xone_ipc::unix::bind_socket(&sock_path).ok()?;
+        let listener = xone_ipc::local::bind_socket(&sock_path).ok()?;
         let cleanup_path = sock_path;
 
         let _ = thread::Builder::new()
@@ -244,7 +233,7 @@ mod desktop {
                         Ok(s) => s,
                         Err(_) => break,
                     };
-                    if xone_ipc::unix::verify_same_uid(&stream).is_err() {
+                    if xone_ipc::local::verify_same_uid(&stream).is_err() {
                         continue;
                     }
                     // Trạng thái được phát từ luồng chính: cửa sổ bị treo không được làm treo menu.
@@ -262,9 +251,8 @@ mod desktop {
         Some(cleanup_path)
     }
 
-    #[cfg(unix)]
     fn handle_ipc_client(
-        stream: std::os::unix::net::UnixStream,
+        stream: xone_ipc::local::Stream,
         hub: Arc<IpcHub>,
         proxy: EventLoopProxy<AgentWakeup>,
     ) {
@@ -275,29 +263,13 @@ mod desktop {
         let mut subscribed = false;
 
         while let Ok(line) = xone_ipc::read_bounded_line(&mut reader) {
-            let req: IpcRequest = match serde_json::from_str(&line) {
+            let req = match xone_ipc::decode_request(&line) {
                 Ok(r) => r,
-                Err(e) => {
-                    let _ = xone_ipc::write_json_line(
-                        &mut writer,
-                        &IpcMessage::Error {
-                            v: IPC_VERSION,
-                            message: format!("Lệnh IPC không hợp lệ: {e}"),
-                        },
-                    );
+                Err(err_msg) => {
+                    let _ = xone_ipc::write_json_line(&mut writer, &err_msg);
                     continue;
                 }
             };
-            if req.version() != IPC_VERSION {
-                let _ = xone_ipc::write_json_line(
-                    &mut writer,
-                    &IpcMessage::Error {
-                        v: IPC_VERSION,
-                        message: format!("Phiên bản IPC không hỗ trợ: {}", req.version()),
-                    },
-                );
-                continue;
-            }
 
             let resp = match req {
                 IpcRequest::Hello { .. } => {
@@ -685,8 +657,8 @@ mod desktop {
         last_secure: bool,
         last_external_ime: bool,
         disabled_by_timeout: bool,
-        #[cfg(unix)]
         ipc_hub: Arc<IpcHub>,
+        /// Unix: xoá tệp socket khi thoát. Windows dùng named pipe, không có tệp để xoá.
         #[cfg(unix)]
         socket_cleanup_path: Option<PathBuf>,
         #[cfg(target_os = "macos")]
@@ -787,7 +759,6 @@ mod desktop {
                 }
             }
 
-            #[cfg(unix)]
             {
                 let status = self.current_status(trusted, secure, external_ime);
                 self.ipc_hub.update_and_broadcast(status);
@@ -1007,11 +978,8 @@ mod desktop {
                 }
             }
 
-            #[cfg(unix)]
             let pending_changed = self.ipc_hub.current_status().autostart_pending_approval
                 != autostart_pending_approval();
-            #[cfg(not(unix))]
-            let pending_changed = false;
             if transition.menu_needs_sync || pending_changed {
                 self.sync_menu_and_icon(trusted, secure, external_ime);
             }
@@ -1039,16 +1007,10 @@ mod desktop {
         fn open_emoji_picker(&mut self, from_trypad: bool) {
             self.picker_target = self.resolve_picker_target(from_trypad);
             let has_target = self.picker_target.is_some();
-            #[cfg(unix)]
             let sent = self.ipc_hub.broadcast(&IpcMessage::OpenPicker {
                 v: IPC_VERSION,
                 has_target,
             });
-            #[cfg(not(unix))]
-            let sent = {
-                let _ = has_target;
-                false
-            };
             if !sent && super::picker_spawn_allowed(self.picker_spawned_at, Instant::now()) {
                 self.picker_spawned_at = Some(Instant::now());
                 spawn_picker_process();
@@ -1377,8 +1339,7 @@ mod desktop {
         let Some(_single_instance) = xone_os_windows::compat::acquire_single_instance() else {
             return;
         };
-        #[cfg(unix)]
-        if xone_ipc::default_socket_path().is_ok_and(|p| xone_ipc::unix::get_status(&p).is_ok()) {
+        if xone_ipc::default_socket_path().is_ok_and(|p| xone_ipc::local::get_status(&p).is_ok()) {
             eprintln!("XONE Type đang chạy.");
             return;
         }
@@ -1528,7 +1489,6 @@ mod desktop {
         }
         let tray = tray_builder.build().ok();
 
-        #[cfg(unix)]
         let initial_status = AgentStatus {
             enabled: cfg.enabled,
             accessibility_trusted: trusted,
@@ -1539,12 +1499,12 @@ mod desktop {
             config_revision: 0,
             autostart_pending_approval: autostart_pending_approval(),
         };
-        #[cfg(unix)]
         let ipc_hub = Arc::new(IpcHub::new(initial_status));
-        #[cfg(unix)]
-        let socket_cleanup_path = xone_ipc::default_socket_path()
+        let ipc_endpoint = xone_ipc::default_socket_path()
             .ok()
             .and_then(|p| start_ipc_server(p, Arc::clone(&ipc_hub), proxy.clone()));
+        #[cfg(not(unix))]
+        drop(ipc_endpoint);
 
         let mut app = AgentApp {
             cfg,
@@ -1583,10 +1543,9 @@ mod desktop {
             last_secure: secure,
             last_external_ime: external_ime,
             disabled_by_timeout: false,
-            #[cfg(unix)]
             ipc_hub,
             #[cfg(unix)]
-            socket_cleanup_path,
+            socket_cleanup_path: ipc_endpoint,
             #[cfg(target_os = "macos")]
             sticker_paste: ClipboardRestoreController::new(MacOsPasteboardBackend),
         };
