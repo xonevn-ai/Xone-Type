@@ -1,10 +1,15 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  AppStateItem,
   EngineConfigState,
+  ExternalLinkKey,
   SettingsBridge,
   SettingsSnapshot,
   SnippetItem,
+  SystemPaneKey,
+  WordExceptionItem,
+  WordWinner,
 } from './types';
 
 /** Tauri từ chối lệnh bằng một chuỗi; giao diện chỉ đọc `Error.message`. */
@@ -43,6 +48,62 @@ export class TauriSettingsBridge implements SettingsBridge {
 
   restoreSnippet(item: SnippetItem, index?: number): Promise<SnippetItem> {
     return invoke<SnippetItem>('restore_snippet', { item, index });
+  }
+
+  addException(word: string, winner: WordWinner): Promise<WordExceptionItem> {
+    return invoke<WordExceptionItem>('add_exception', { word, winner });
+  }
+
+  updateException(
+    id: string,
+    word: string,
+    winner: WordWinner,
+  ): Promise<WordExceptionItem> {
+    return invoke<WordExceptionItem>('update_exception', { id, word, winner });
+  }
+
+  toggleException(id: string, enabled: boolean): Promise<WordExceptionItem> {
+    return invoke<WordExceptionItem>('toggle_exception', { id, enabled });
+  }
+
+  removeException(id: string): Promise<void> {
+    return invoke<void>('remove_exception', { id });
+  }
+
+  restoreException(item: WordExceptionItem, index?: number): Promise<WordExceptionItem> {
+    return invoke<WordExceptionItem>('restore_exception', { item, index });
+  }
+
+  setAppState(appId: string, enabled: boolean): Promise<AppStateItem> {
+    return invoke<AppStateItem>('set_app_state', { appId, enabled });
+  }
+
+  removeAppState(appId: string): Promise<void> {
+    return invoke<void>('remove_app_state', { appId });
+  }
+
+  restoreAppState(item: AppStateItem, index?: number): Promise<AppStateItem> {
+    return invoke<AppStateItem>('restore_app_state', { item, index });
+  }
+
+  clearAppStates(): Promise<void> {
+    return invoke<void>('clear_app_states');
+  }
+
+  setAgentEnabled(enabled: boolean): Promise<void> {
+    return invoke<void>('set_agent_enabled', { enabled });
+  }
+
+  reloadFromAgent(): Promise<SettingsSnapshot> {
+    return invoke<SettingsSnapshot>('reload_from_agent');
+  }
+
+  openExternalLink(key: ExternalLinkKey): Promise<void> {
+    return invoke<void>('open_external_link', { key });
+  }
+
+  openSystemPane(pane: SystemPaneKey): Promise<void> {
+    return invoke<void>('open_system_pane', { pane });
   }
 
   subscribe(listener: (snapshot: SettingsSnapshot) => void): () => void {
