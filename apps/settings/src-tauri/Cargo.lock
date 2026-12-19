@@ -3989,6 +3989,7 @@ name = "xone-ime-core"
 version = "0.1.0"
 dependencies = [
  "unicode-normalization",
+ "xone-symbols",
  "zeroize",
 ]
 
@@ -4031,7 +4032,12 @@ dependencies = [
  "xone-config",
  "xone-ipc",
  "xone-os-macos",
+ "xone-symbols",
 ]
+
+[[package]]
+name = "xone-symbols"
+version = "0.1.0"
 
 [[package]]
 name = "yoke"

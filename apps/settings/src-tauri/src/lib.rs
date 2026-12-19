@@ -7,21 +7,35 @@ compile_error!("Bản release phải build với --features custom-protocol, n�
 use std::io::BufReader;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use xone_config::{
-    AppConfig, AppStateConfig, InputMethodConfig, LoadStatus, SnippetConfig, ToggleShortcut,
-    ToneStyleConfig, WordExceptionConfig, WordWinnerConfig,
+    AppConfig, AppStateConfig, InputMethodConfig, LoadStatus, PickerShortcut, SnippetConfig,
+    ToggleShortcut, ToneStyleConfig, WordExceptionConfig, WordWinnerConfig,
 };
 use xone_ipc::{IpcMessage, IpcRequest, IPC_VERSION};
 
 static ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
 const THIRD_PARTY_NOTICES: &str = include_str!("../../../../THIRD_PARTY_NOTICES.md");
+
+struct PickerRuntimeState {
+    has_target: AtomicBool,
+    warm: AtomicBool,
+}
+
+impl Default for PickerRuntimeState {
+    fn default() -> Self {
+        Self {
+            has_target: AtomicBool::new(true),
+            warm: AtomicBool::new(false),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EngineConfigDto {
@@ -32,10 +46,13 @@ pub struct EngineConfigDto {
     pub quick_consonant_end: bool,
     pub auto_restore_english: bool,
     pub enable_macros: bool,
+    pub enable_emoji_shortcodes: bool,
     pub autostart: bool,
     pub toggle_shortcut: ToggleShortcut,
+    pub picker_shortcut: PickerShortcut,
     pub esc_restore: bool,
     pub remember_app_state: bool,
+    pub emoji_skin_tone: u8,
 }
 
 impl From<&AppConfig> for EngineConfigDto {
@@ -48,10 +65,13 @@ impl From<&AppConfig> for EngineConfigDto {
             quick_consonant_end: cfg.quick_consonant_end,
             auto_restore_english: cfg.auto_restore_english,
             enable_macros: cfg.enable_macros,
+            enable_emoji_shortcodes: cfg.enable_emoji_shortcodes,
             autostart: cfg.autostart,
             toggle_shortcut: cfg.toggle_shortcut,
+            picker_shortcut: cfg.picker_shortcut,
             esc_restore: cfg.esc_restore,
             remember_app_state: cfg.remember_app_state,
+            emoji_skin_tone: cfg.emoji_skin_tone.min(5),
         }
     }
 }
@@ -65,10 +85,13 @@ pub struct ConfigPatchDto {
     pub quick_consonant_end: Option<bool>,
     pub auto_restore_english: Option<bool>,
     pub enable_macros: Option<bool>,
+    pub enable_emoji_shortcodes: Option<bool>,
     pub autostart: Option<bool>,
     pub toggle_shortcut: Option<ToggleShortcut>,
+    pub picker_shortcut: Option<PickerShortcut>,
     pub esc_restore: Option<bool>,
     pub remember_app_state: Option<bool>,
+    pub emoji_skin_tone: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,6 +176,53 @@ pub struct RuntimeStatusDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShortcodeDto {
+    pub code: String,
+    pub symbol_id: String,
+    pub glyph: String,
+    pub name_vi: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SymbolGroupDto {
+    pub id: String,
+    pub name_vi: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SymbolItemDto {
+    pub id: String,
+    pub group_id: String,
+    pub glyph: String,
+    pub supports_skin_tone: bool,
+    pub name_vi: String,
+    pub name_en: String,
+    pub shortcode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecentSymbolDto {
+    pub symbol_id: String,
+    pub count: u32,
+    pub glyph: String,
+    pub name_vi: String,
+    pub supports_skin_tone: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PickerStateDto {
+    pub os: String,
+    pub groups: Vec<SymbolGroupDto>,
+    pub recent: Vec<RecentSymbolDto>,
+    pub skin_tone: u8,
+    pub picker_shortcut: PickerShortcut,
+    pub has_target: bool,
+    pub status: RuntimeStatusDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsSnapshotDto {
     pub os: String,
@@ -160,6 +230,7 @@ pub struct SettingsSnapshotDto {
     pub version: String,
     pub config: EngineConfigDto,
     pub snippets: Vec<SnippetDto>,
+    pub shortcodes: Vec<ShortcodeDto>,
     pub exceptions: Vec<WordExceptionDto>,
     pub apps: Vec<AppStateDto>,
     pub status: RuntimeStatusDto,
@@ -274,12 +345,28 @@ fn build_snapshot_with_paths(
         },
     };
 
+    let shortcodes = xone_symbols::all_shortcodes()
+        .iter()
+        .map(|sc| {
+            let name_vi = xone_symbols::find_by_id(sc.symbol_id)
+                .map(|s| s.name_vi)
+                .unwrap_or(sc.code);
+            ShortcodeDto {
+                code: sc.code.to_string(),
+                symbol_id: sc.symbol_id.to_string(),
+                glyph: sc.glyph.to_string(),
+                name_vi: name_vi.to_string(),
+            }
+        })
+        .collect();
+
     Ok(SettingsSnapshotDto {
         os: os.to_string(),
         os_label: os_label.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         config: EngineConfigDto::from(cfg),
         snippets: cfg.snippets.iter().map(SnippetDto::from).collect(),
+        shortcodes,
         exceptions: cfg
             .word_exceptions
             .iter()
@@ -354,17 +441,26 @@ fn apply_config_patch(cfg: &mut AppConfig, patch: ConfigPatchDto) -> EngineConfi
     if let Some(v) = patch.enable_macros {
         cfg.enable_macros = v;
     }
+    if let Some(v) = patch.enable_emoji_shortcodes {
+        cfg.enable_emoji_shortcodes = v;
+    }
     if let Some(v) = patch.autostart {
         cfg.autostart = v;
     }
     if let Some(v) = patch.toggle_shortcut {
         cfg.toggle_shortcut = v;
     }
+    if let Some(v) = patch.picker_shortcut {
+        cfg.picker_shortcut = v;
+    }
     if let Some(v) = patch.esc_restore {
         cfg.esc_restore = v;
     }
     if let Some(v) = patch.remember_app_state {
         cfg.remember_app_state = v;
+    }
+    if let Some(v) = patch.emoji_skin_tone {
+        cfg.emoji_skin_tone = v.min(5);
     }
     EngineConfigDto::from(&*cfg)
 }
@@ -841,6 +937,228 @@ fn set_raw_entry(active: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_trypad_active(active: bool) -> Result<(), String> {
+    let (_, sock_path) = default_paths()?;
+    #[cfg(unix)]
+    xone_ipc::unix::set_trypad_active(&sock_path, active).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    let _ = (sock_path, active);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_picker(app: AppHandle, from_trypad: bool) -> Result<(), String> {
+    let (_, sock_path) = default_paths()?;
+    #[cfg(unix)]
+    xone_ipc::unix::open_picker(&sock_path, from_trypad).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
+    let _ = sock_path;
+    show_picker_window(&app, true);
+    Ok(())
+}
+
+fn build_picker_state_with_paths(
+    cfg_path: &Path,
+    sock_path: &Path,
+    has_target: bool,
+) -> Result<PickerStateDto, String> {
+    let snap = build_snapshot_with_paths(cfg_path, sock_path)?;
+    let loaded = xone_config::load_at(cfg_path).map_err(|e| e.to_string())?;
+    let cfg = loaded.config();
+    let skin_tone = cfg.emoji_skin_tone.min(5);
+
+    let groups = xone_symbols::visible_groups()
+        .map(|g| SymbolGroupDto {
+            id: g.id.to_string(),
+            name_vi: g.name_vi.to_string(),
+            kind: match g.kind {
+                xone_symbols::GroupKind::Recent => "recent",
+                xone_symbols::GroupKind::Unicode => "unicode",
+                xone_symbols::GroupKind::CustomSymbols => "custom_symbols",
+                xone_symbols::GroupKind::ImagePack => "image_pack",
+            }
+            .to_string(),
+        })
+        .collect();
+
+    let recent = cfg
+        .recent_symbols
+        .iter()
+        .filter_map(|item| {
+            let sym = xone_symbols::find_by_id(&item.symbol_id)?;
+            let glyph = sym.resolve_text(skin_tone)?.to_string();
+            Some(RecentSymbolDto {
+                symbol_id: item.symbol_id.clone(),
+                count: item.count,
+                glyph,
+                name_vi: sym.name_vi.to_string(),
+                supports_skin_tone: sym.supports_skin_tone(),
+            })
+        })
+        .collect();
+
+    Ok(PickerStateDto {
+        os: snap.os,
+        groups,
+        recent,
+        skin_tone,
+        picker_shortcut: cfg.picker_shortcut,
+        has_target,
+        status: snap.status,
+    })
+}
+
+#[tauri::command]
+fn get_picker_state(state: State<'_, PickerRuntimeState>) -> Result<PickerStateDto, String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    build_picker_state_with_paths(
+        &cfg_path,
+        &sock_path,
+        state.has_target.load(Ordering::Acquire),
+    )
+}
+
+#[tauri::command]
+fn search_symbols(
+    query: String,
+    group_id: Option<String>,
+    skin_tone: u8,
+    limit: usize,
+) -> Result<Vec<SymbolItemDto>, String> {
+    let clamped_tone = skin_tone.min(5);
+    let capped_limit = limit.clamp(1, 2500);
+    if group_id.as_deref() == Some("recent") && query.trim().is_empty() {
+        let (cfg_path, _) = default_paths()?;
+        let loaded = xone_config::load_at(&cfg_path).map_err(|e| e.to_string())?;
+        let items = loaded
+            .config()
+            .recent_symbols
+            .iter()
+            .filter_map(|rec| {
+                let sym = xone_symbols::find_by_id(&rec.symbol_id)?;
+                Some(SymbolItemDto {
+                    id: sym.id.to_string(),
+                    group_id: "recent".to_string(),
+                    glyph: sym.resolve_text(clamped_tone)?.to_string(),
+                    supports_skin_tone: sym.supports_skin_tone(),
+                    name_vi: sym.name_vi.to_string(),
+                    name_en: sym.name_en.to_string(),
+                    shortcode: sym.shortcode.map(str::to_string),
+                })
+            })
+            .take(capped_limit)
+            .collect();
+        return Ok(items);
+    }
+
+    let filter_group = match group_id.as_deref() {
+        Some("recent") | Some("all") | None => None,
+        Some(other) => Some(other),
+    };
+    let hits = xone_symbols::search(&query, filter_group, capped_limit);
+    Ok(hits
+        .into_iter()
+        .map(|sym| SymbolItemDto {
+            id: sym.id.to_string(),
+            group_id: sym.group_id.to_string(),
+            glyph: sym
+                .resolve_text(clamped_tone)
+                .unwrap_or(sym.glyph)
+                .to_string(),
+            supports_skin_tone: sym.supports_skin_tone(),
+            name_vi: sym.name_vi.to_string(),
+            name_en: sym.name_en.to_string(),
+            shortcode: sym.shortcode.map(str::to_string),
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn insert_symbol(app: AppHandle, symbol_id: String, skin_tone: u8) -> Result<(), String> {
+    let clamped_tone = skin_tone.min(5);
+    if xone_symbols::resolve_for_insert(&symbol_id, clamped_tone).is_none() {
+        return Err("Mã biểu tượng không nằm trong danh mục hợp lệ.".to_string());
+    }
+    let (cfg_path, sock_path) = default_paths()?;
+    hide_picker_window(&app);
+
+    #[cfg(unix)]
+    if let Err(err) = xone_ipc::unix::insert_symbol(&sock_path, &symbol_id, clamped_tone) {
+        show_picker_window(&app, true);
+        return Err(err.to_string());
+    }
+    #[cfg(not(unix))]
+    let _ = &sock_path;
+
+    let _ = xone_config::update_at(&cfg_path, |cfg| {
+        cfg.emoji_skin_tone = clamped_tone;
+        cfg.record_recent_symbol(&symbol_id);
+        Ok(())
+    });
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    Ok(())
+}
+
+#[tauri::command]
+fn dismiss_picker(app: AppHandle) -> Result<(), String> {
+    hide_picker_window(&app);
+    let (_, sock_path) = default_paths()?;
+    #[cfg(unix)]
+    {
+        let _ = xone_ipc::unix::dismiss_picker(&sock_path);
+    }
+    #[cfg(not(unix))]
+    let _ = sock_path;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_skin_tone(app: AppHandle, skin_tone: u8) -> Result<u8, String> {
+    let clamped = skin_tone.min(5);
+    let (cfg_path, sock_path) = default_paths()?;
+    xone_config::update_at(&cfg_path, |cfg| {
+        cfg.emoji_skin_tone = clamped;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    Ok(clamped)
+}
+
+#[tauri::command]
+fn clear_recent_symbols(app: AppHandle) -> Result<(), String> {
+    let (cfg_path, sock_path) = default_paths()?;
+    xone_config::update_at(&cfg_path, |cfg| {
+        cfg.recent_symbols.clear();
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    emit_snapshot(&app, &cfg_path, &sock_path);
+    Ok(())
+}
+
+fn show_picker_window(app: &AppHandle, has_target: bool) {
+    if let Some(state) = app.try_state::<PickerRuntimeState>() {
+        state.has_target.store(has_target, Ordering::Release);
+        state.warm.store(true, Ordering::Release);
+    }
+    if let Some(win) = app.get_webview_window("picker") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit(
+        "picker-opened",
+        serde_json::json!({ "hasTarget": has_target }),
+    );
+}
+
+fn hide_picker_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("picker") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
 fn reload_from_agent(app: AppHandle) -> Result<SettingsSnapshotDto, String> {
     let (cfg_path, sock_path) = default_paths()?;
     #[cfg(unix)]
@@ -956,10 +1274,14 @@ fn start_ipc_subscriber(app: AppHandle) {
                         }
 
                         while let Ok(line) = xone_ipc::read_bounded_line(&mut reader) {
-                            if let Ok(IpcMessage::StatusChanged { .. }) =
-                                serde_json::from_str(&line)
-                            {
-                                emit_snapshot(&app, &cfg_path, &sock_path);
+                            match serde_json::from_str::<IpcMessage>(&line) {
+                                Ok(IpcMessage::StatusChanged { .. }) => {
+                                    emit_snapshot(&app, &cfg_path, &sock_path);
+                                }
+                                Ok(IpcMessage::OpenPicker { has_target, .. }) => {
+                                    show_picker_window(&app, has_target);
+                                }
+                                _ => {}
                             }
                         }
                         if last_online {
@@ -1006,12 +1328,45 @@ fn build_vietnamese_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn run() {
+    let launch_picker = std::env::args().any(|arg| arg == "--picker");
     let app = tauri::Builder::default()
+        .manage(PickerRuntimeState::default())
         .menu(build_vietnamese_menu)
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(unix)]
             start_ipc_subscriber(app.handle().clone());
+
+            if launch_picker {
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                show_picker_window(app.handle(), true);
+            } else if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let label = window.label().to_string();
+                let app = window.app_handle();
+                if label == "picker" {
+                    api.prevent_close();
+                    let _ = dismiss_picker(app.clone());
+                    return;
+                }
+                if label == "main" {
+                    let keep_warm = app
+                        .try_state::<PickerRuntimeState>()
+                        .is_some_and(|st| st.warm.load(Ordering::Acquire));
+                    if keep_warm {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        #[cfg(target_os = "macos")]
+                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -1032,6 +1387,14 @@ pub fn run() {
             clear_app_states,
             set_agent_enabled,
             set_raw_entry,
+            set_trypad_active,
+            open_picker,
+            get_picker_state,
+            search_symbols,
+            insert_symbol,
+            dismiss_picker,
+            set_skin_tone,
+            clear_recent_symbols,
             reload_from_agent,
             open_external_link,
             open_system_pane,
@@ -1042,6 +1405,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = event {
+            let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Regular);
             if let Some(win) = app_handle.get_webview_window("main") {
                 let _ = win.show();
                 let _ = win.set_focus();
@@ -1131,5 +1495,15 @@ mod tests {
             Some("https://github.com/xonevn-ai/Xone-Type")
         );
         assert_eq!(fixed_external_url("https://evil.example"), None);
+    }
+
+    #[test]
+    fn search_symbols_supports_vietnamese_ascii_and_skin_tone() {
+        let pho = search_symbols("phở".into(), None, 0, 10).unwrap();
+        assert!(pho.iter().any(|s| s.glyph == "🍜"));
+        let pho_ascii = search_symbols("pho".into(), None, 0, 10).unwrap();
+        assert!(pho_ascii.iter().any(|s| s.glyph == "🍜"));
+        let wave = search_symbols("vẫy".into(), Some("people".into()), 2, 20).unwrap();
+        assert!(wave.iter().any(|s| s.id == "u_1f44b" && s.glyph == "👋🏼"));
     }
 }

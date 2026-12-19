@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Quyền tối thiểu cho cửa sổ Cài đặt XONE Type",
-  "windows": ["main"],
+  "description": "Quyền tối thiểu cho cửa sổ Cài đặt và bảng emoji XONE Type",
+  "windows": ["main", "picker"],
   "permissions": ["core:default"]
 }
