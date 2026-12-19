@@ -2735,9 +2735,12 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 name = "xone-agent"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tray-icon",
  "winit",
+ "xone-config",
  "xone-ime-core",
+ "xone-ipc",
  "xone-os-macos",
  "xone-session",
 ]
