@@ -33,6 +33,7 @@ use crate::inject::{is_self_injected, post_replace, DEFAULT_UNICODE_KEYCODE};
 pub enum TapNotice {
     ToggledEnabled(bool),
     DisabledByTimeout,
+    OpenEmojiPicker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -173,6 +174,10 @@ extern "C" fn tap_callback(
             SessionAction::ToggledEnabled(enabled) => {
                 (shared.on_notice)(TapNotice::ToggledEnabled(enabled));
                 event
+            }
+            SessionAction::OpenEmojiPicker => {
+                (shared.on_notice)(TapNotice::OpenEmojiPicker);
+                null_mut()
             }
             SessionAction::Replace {
                 delete,

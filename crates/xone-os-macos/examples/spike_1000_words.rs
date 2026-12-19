@@ -416,6 +416,7 @@ mod macos_bench {
             quick_consonant_end: false,
             auto_restore_english: true,
             enable_macros: true,
+            enable_emoji_shortcodes: true,
         };
 
         let app = unsafe { send_0(cls(c"NSApplication"), sel(c"sharedApplication")) };

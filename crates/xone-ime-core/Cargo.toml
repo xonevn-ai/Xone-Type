@@ -9,6 +9,7 @@ description = "Lõi xử lý bộ gõ tiếng Việt đa nền tảng độ tr�
 [dependencies]
 serde = { version = "1.0", features = ["derive"], optional = true }
 unicode-normalization = "0.1"
+xone-symbols = { path = "../xone-symbols" }
 zeroize = "1.8"
 
 [features]

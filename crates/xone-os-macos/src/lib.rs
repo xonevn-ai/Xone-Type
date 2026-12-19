@@ -32,6 +32,7 @@ pub mod stub {
     pub enum TapNotice {
         ToggledEnabled(bool),
         DisabledByTimeout,
+        OpenEmojiPicker,
     }
 
     pub struct MacOsTap;
@@ -345,6 +346,7 @@ pub mod benchmark {
                 quick_consonant_end: false,
                 auto_restore_english: true,
                 enable_macros: true,
+                enable_emoji_shortcodes: true,
             };
             let mut session = Session::new(cfg);
             session.add_macro("xonevn", "xone.vn");
@@ -374,8 +376,8 @@ pub mod benchmark {
                             actual.push(ch);
                         }
                     }
-                    SessionAction::ToggledEnabled(_) => {
-                        panic!("không mong đợi ToggledEnabled trong benchmark")
+                    SessionAction::ToggledEnabled(_) | SessionAction::OpenEmojiPicker => {
+                        panic!("không mong đợi ToggledEnabled/OpenEmojiPicker trong benchmark")
                     }
                 };
 

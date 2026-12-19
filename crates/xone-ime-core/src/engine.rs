@@ -35,6 +35,8 @@ pub struct Engine {
     last_tone: Tone,
     locked_reverted: bool,
     over_limit: bool,
+    after_whitespace_or_start: bool,
+    colon_emoji_armed: bool,
 }
 
 impl Drop for Engine {
@@ -56,6 +58,8 @@ impl Engine {
             last_tone: Tone::None,
             locked_reverted: false,
             over_limit: false,
+            after_whitespace_or_start: true,
+            colon_emoji_armed: false,
         }
     }
 
@@ -88,17 +92,38 @@ impl Engine {
         self.edit_buf.zeroize();
     }
 
+    fn clear_word_state(&mut self, after_whitespace: bool) {
+        self.strokes.zeroize();
+        self.displayed.zeroize();
+        self.last_outcome = Outcome::Plausible;
+        self.last_tone = Tone::None;
+        self.locked_reverted = false;
+        self.over_limit = false;
+        self.after_whitespace_or_start = after_whitespace;
+        self.colon_emoji_armed = false;
+    }
+
     pub fn reset(&mut self) {
         self.clear_sensitive();
         self.last_outcome = Outcome::Plausible;
         self.last_tone = Tone::None;
         self.locked_reverted = false;
         self.over_limit = false;
+        self.after_whitespace_or_start = true;
+        self.colon_emoji_armed = false;
     }
 
     pub fn set_config(&mut self, cfg: EngineConfig) {
         self.reset();
         self.cfg = cfg;
+    }
+
+    /// Bật/tắt riêng mã tắt `:ten` theo ứng dụng đang hoạt động (ví dụ tắt trong Terminal).
+    pub fn set_emoji_shortcodes_enabled(&mut self, enabled: bool) {
+        self.cfg.enable_emoji_shortcodes = enabled;
+        if !enabled {
+            self.colon_emoji_armed = false;
+        }
     }
 
     pub fn displayed(&self) -> &str {
@@ -135,9 +160,16 @@ impl Engine {
         }
 
         match key {
-            Key::Boundary(_) => {
+            Key::Boundary(boundary_ch) => {
                 if self.over_limit || self.strokes.is_empty() {
+                    let was_after_space = self.after_whitespace_or_start;
                     self.reset();
+                    if boundary_ch == ':' && was_after_space && self.cfg.enable_emoji_shortcodes {
+                        self.colon_emoji_armed = true;
+                        self.after_whitespace_or_start = false;
+                    } else {
+                        self.after_whitespace_or_start = boundary_ch.is_whitespace();
+                    }
                     return self.empty_edit();
                 }
 
@@ -150,6 +182,24 @@ impl Engine {
                 } else {
                     None
                 };
+
+                if macro_hit.is_none()
+                    && self.cfg.enable_emoji_shortcodes
+                    && self.colon_emoji_armed
+                    && !self.locked_reverted
+                {
+                    if let Some(emoji) = xone_symbols::lookup_shortcode(&raw) {
+                        let delete = (1usize + self.displayed.chars().count()) as u8;
+                        self.edit_buf.zeroize();
+                        self.edit_buf.push_str(emoji.glyph);
+                        self.clear_word_state(boundary_ch.is_whitespace());
+                        return Edit {
+                            delete,
+                            insert: &self.edit_buf,
+                            consume: false,
+                        };
+                    }
+                }
 
                 let final_text = if let Some(expanded) = macro_hit {
                     expanded
@@ -175,12 +225,7 @@ impl Engine {
                 };
 
                 let delete = self.diff_into_edit_buf(&final_text);
-                self.strokes.zeroize();
-                self.displayed.zeroize();
-                self.last_outcome = Outcome::Plausible;
-                self.last_tone = Tone::None;
-                self.locked_reverted = false;
-                self.over_limit = false;
+                self.clear_word_state(boundary_ch.is_whitespace());
 
                 Edit {
                     delete,
@@ -189,6 +234,7 @@ impl Engine {
                 }
             }
             Key::Char(ch) => {
+                self.after_whitespace_or_start = false;
                 if self.over_limit {
                     return self.empty_edit();
                 }
@@ -242,12 +288,19 @@ impl Engine {
             }
             Key::Backspace => {
                 if self.over_limit || self.strokes.is_empty() {
+                    if self.colon_emoji_armed {
+                        self.colon_emoji_armed = false;
+                        self.after_whitespace_or_start = true;
+                    }
                     return self.empty_edit();
                 }
 
                 self.displayed.pop();
                 if self.displayed.is_empty() {
+                    let armed = self.colon_emoji_armed;
                     self.reset();
+                    self.colon_emoji_armed = armed;
+                    self.after_whitespace_or_start = false;
                     return self.empty_edit();
                 }
 
@@ -286,6 +339,7 @@ impl Engine {
             }
             Key::Restore => {
                 if self.over_limit || self.strokes.is_empty() || self.locked_reverted {
+                    self.colon_emoji_armed = false;
                     return self.empty_edit();
                 }
                 let raw = Zeroizing::new(self.strokes.iter().collect::<String>());

@@ -36,6 +36,8 @@ pub struct EngineConfig {
     pub quick_consonant_end: bool,
     /// Bật bộ gõ tắt (Macro / Snippets).
     pub enable_macros: bool,
+    /// Bật gõ emoji nhanh dạng `:ten` (mặc định bật).
+    pub enable_emoji_shortcodes: bool,
 }
 
 impl Default for EngineConfig {
@@ -48,6 +50,7 @@ impl Default for EngineConfig {
             quick_consonant_start: false,
             quick_consonant_end: false,
             enable_macros: true,
+            enable_emoji_shortcodes: true,
         }
     }
 }

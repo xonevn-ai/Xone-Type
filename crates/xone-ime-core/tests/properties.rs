@@ -50,6 +50,7 @@ fn config_strategy() -> impl Strategy<Value = EngineConfig> {
             quick_consonant_start: qs,
             quick_consonant_end: qe,
             enable_macros: false,
+            enable_emoji_shortcodes: false,
         })
 }
 

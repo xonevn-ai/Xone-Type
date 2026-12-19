@@ -18,9 +18,18 @@ pub enum ToggleShortcut {
     Disabled,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum PickerShortcut {
+    #[default]
+    CtrlAltE,
+    CtrlShiftE,
+    Disabled,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SessionOptions {
     pub toggle_shortcut: ToggleShortcut,
+    pub picker_shortcut: PickerShortcut,
     pub esc_restore: bool,
     pub remember_app_state: bool,
 }
@@ -29,6 +38,7 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             toggle_shortcut: ToggleShortcut::CtrlShift,
+            picker_shortcut: PickerShortcut::CtrlAltE,
             esc_restore: true,
             remember_app_state: false,
         }
@@ -51,6 +61,7 @@ pub enum SessionEvent {
     Escape,
     Navigation,
     ShortcutModifiers,
+    ComboKey { mods: Modifiers, key: char },
     FlagsChanged(Modifiers),
     MouseDown,
     FocusChanged { app_id: String },
@@ -67,6 +78,7 @@ pub enum SessionAction {
         consume: bool,
     },
     ToggledEnabled(bool),
+    OpenEmojiPicker,
 }
 
 const TERMINAL_OR_EDITOR_IDS: &[&str] = &[
@@ -113,6 +125,7 @@ pub struct Session {
     app_states: HashMap<String, bool>,
     /// Chế độ dùng cho ứng dụng chưa có trong `app_states`.
     base_enabled: bool,
+    base_emoji_shortcodes: bool,
     secure_input: bool,
     external_ime: bool,
     raw_entry: bool,
@@ -131,6 +144,7 @@ impl Session {
             current_app: String::new(),
             app_states: HashMap::new(),
             base_enabled: cfg.enabled,
+            base_emoji_shortcodes: cfg.enable_emoji_shortcodes,
             secure_input: false,
             external_ime: false,
             raw_entry: false,
@@ -147,11 +161,15 @@ impl Session {
 
     pub fn set_config(&mut self, cfg: EngineConfig) {
         self.cfg = cfg;
+        self.base_emoji_shortcodes = cfg.enable_emoji_shortcodes;
         self.ctrl_shift_armed = false;
         self.shift_tap_armed = false;
         self.last_shift_tap = None;
         self.cleared_by_shortcut_or_mouse = false;
-        self.engine.set_config(cfg);
+        let mut effective = cfg;
+        effective.enable_emoji_shortcodes =
+            self.base_emoji_shortcodes && !is_terminal_or_editor(&self.current_app);
+        self.engine.set_config(effective);
     }
 
     pub fn set_options(&mut self, options: SessionOptions) {
@@ -301,6 +319,11 @@ impl Session {
                 self.cleared_by_shortcut_or_mouse = false;
                 self.current_app = app_id;
 
+                let emoji_allowed =
+                    self.base_emoji_shortcodes && !is_terminal_or_editor(&self.current_app);
+                self.cfg.enable_emoji_shortcodes = emoji_allowed;
+                self.engine.set_emoji_shortcodes_enabled(emoji_allowed);
+
                 if self.options.remember_app_state {
                     let wanted = self
                         .app_states
@@ -318,6 +341,16 @@ impl Session {
                     self.engine.reset();
                 }
                 SessionAction::PassThrough
+            }
+            SessionEvent::ComboKey { mods, key } => {
+                self.ctrl_shift_armed = false;
+                self.cleared_by_shortcut_or_mouse = true;
+                self.engine.reset();
+                if self.matches_picker_shortcut(mods, key) {
+                    SessionAction::OpenEmojiPicker
+                } else {
+                    SessionAction::PassThrough
+                }
             }
             SessionEvent::MouseDown | SessionEvent::ShortcutModifiers => {
                 self.ctrl_shift_armed = false;
@@ -417,6 +450,22 @@ impl Session {
         }
         SessionAction::ToggledEnabled(self.cfg.enabled)
     }
+
+    fn matches_picker_shortcut(&self, mods: Modifiers, key: char) -> bool {
+        if self.secure_input || self.external_ime {
+            return false;
+        }
+        let lower = key.to_ascii_lowercase();
+        match self.options.picker_shortcut {
+            PickerShortcut::CtrlAltE => {
+                mods.ctrl && mods.alt && !mods.cmd && !mods.shift && lower == 'e'
+            }
+            PickerShortcut::CtrlShiftE => {
+                mods.ctrl && mods.shift && !mods.cmd && !mods.alt && lower == 'e'
+            }
+            PickerShortcut::Disabled => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -445,7 +494,7 @@ mod tests {
                     }
                 }
             }
-            SessionAction::ToggledEnabled(_) => {}
+            SessionAction::ToggledEnabled(_) | SessionAction::OpenEmojiPicker => {}
         }
     }
 
@@ -673,7 +722,7 @@ mod tests {
                             screen.push(ch);
                         }
                     }
-                    SessionAction::ToggledEnabled(_) => {}
+                    SessionAction::ToggledEnabled(_) | SessionAction::OpenEmojiPicker => {}
                 }
             }
             if let SessionAction::Replace {
@@ -741,7 +790,7 @@ mod tests {
                             out.push(ch);
                         }
                     }
-                    SessionAction::ToggledEnabled(_) => {}
+                    SessionAction::ToggledEnabled(_) | SessionAction::OpenEmojiPicker => {}
                 }
             }
             match sess.handle(SessionEvent::Boundary(' ')) {
@@ -759,7 +808,7 @@ mod tests {
                         out.push(' ');
                     }
                 }
-                SessionAction::ToggledEnabled(_) => {}
+                SessionAction::ToggledEnabled(_) | SessionAction::OpenEmojiPicker => {}
             }
             out
         };
@@ -782,8 +831,7 @@ mod tests {
         let mut s = Session::new(EngineConfig::default());
         s.set_options(SessionOptions {
             toggle_shortcut: ToggleShortcut::DoubleShift,
-            esc_restore: true,
-            remember_app_state: false,
+            ..Default::default()
         });
 
         let shift_down = Modifiers {
@@ -845,8 +893,7 @@ mod tests {
         let mut s = Session::new(EngineConfig::default());
         s.set_options(SessionOptions {
             toggle_shortcut: ToggleShortcut::Disabled,
-            esc_restore: true,
-            remember_app_state: false,
+            ..Default::default()
         });
         let cs = Modifiers {
             ctrl: true,
@@ -865,9 +912,8 @@ mod tests {
     fn esc_restore_off_passes_escape_through() {
         let mut s = Session::new(EngineConfig::default());
         s.set_options(SessionOptions {
-            toggle_shortcut: ToggleShortcut::CtrlShift,
             esc_restore: false,
-            remember_app_state: false,
+            ..Default::default()
         });
         for ch in ['v', 'i', 'e', 'e', 't', 'j'] {
             s.handle(SessionEvent::Char(ch));
@@ -903,9 +949,8 @@ mod tests {
     fn per_app_state_restores_on_focus_change_when_enabled() {
         let mut s = Session::new(EngineConfig::default());
         s.set_options(SessionOptions {
-            toggle_shortcut: ToggleShortcut::CtrlShift,
-            esc_restore: true,
             remember_app_state: true,
+            ..Default::default()
         });
         let mut map = HashMap::new();
         map.insert("com.app.a".into(), false);
@@ -982,5 +1027,124 @@ mod tests {
             app_id: "com.app.chat".into(),
         });
         assert_eq!(type_word(&mut s, "khas"), "khá");
+    }
+
+    #[test]
+    fn emoji_shortcodes_disabled_in_terminal_editor_secure_and_english_modes() {
+        let type_seq = |s: &mut Session, text: &str| {
+            let mut screen = String::new();
+            for ch in text.chars() {
+                let ev = if ch == ' ' || ch == ':' {
+                    SessionEvent::Boundary(ch)
+                } else {
+                    SessionEvent::Char(ch)
+                };
+                let act = s.handle(ev);
+                apply_action(&mut screen, act, Some(ch));
+            }
+            screen
+        };
+
+        let mut s = Session::new(EngineConfig::default());
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.Notes".into(),
+        });
+        assert_eq!(type_seq(&mut s, ":tim "), "❤️ ");
+
+        // Terminal & trình soạn mã tắt :ten nhưng vẫn gõ tiếng Việt bình thường
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.Terminal".into(),
+        });
+        assert_eq!(type_seq(&mut s, ":tim "), ":tim ");
+        assert_eq!(type_seq(&mut s, "tieengs "), "tiếng ");
+
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.microsoft.VSCode".into(),
+        });
+        assert_eq!(type_seq(&mut s, ":lua "), ":lua ");
+
+        // App bình thường bật lại; tắt khi Secure Input hoặc External IME hoặc chế độ Anh
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.Safari".into(),
+        });
+        s.handle(SessionEvent::SecureInputChanged(true));
+        assert_eq!(type_seq(&mut s, ":tim "), ":tim ");
+        s.handle(SessionEvent::SecureInputChanged(false));
+        assert_eq!(type_seq(&mut s, ":tim "), "❤️ ");
+
+        s.handle(SessionEvent::ExternalImeChanged(true));
+        assert_eq!(type_seq(&mut s, ":tim "), ":tim ");
+        s.handle(SessionEvent::ExternalImeChanged(false));
+
+        let eng_off = EngineConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        s.set_config(eng_off);
+        assert_eq!(type_seq(&mut s, ":tim "), ":tim ");
+    }
+
+    #[test]
+    fn picker_shortcut_triggers_open_action_without_changing_app_states() {
+        let mut s = Session::new(EngineConfig::default());
+        s.set_options(SessionOptions {
+            remember_app_state: true,
+            ..Default::default()
+        });
+        let mut map = HashMap::new();
+        map.insert("com.apple.Notes".into(), false);
+        s.replace_app_states(map, true);
+
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.Notes".into(),
+        });
+        assert!(!s.config().enabled);
+
+        let act = s.handle(SessionEvent::ComboKey {
+            mods: Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Default::default()
+            },
+            key: 'e',
+        });
+        assert!(matches!(act, SessionAction::OpenEmojiPicker));
+
+        // Cửa sổ của XONE Type lấy focus rồi trả về Notes: chế độ E của Notes không bị mất
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "vn.xone.type.settings".into(),
+        });
+        s.handle(SessionEvent::FocusChanged {
+            app_id: "com.apple.Notes".into(),
+        });
+        assert!(!s.config().enabled);
+
+        // Đổi sang CtrlShiftE hoặc Disabled
+        s.set_options(SessionOptions {
+            picker_shortcut: PickerShortcut::CtrlShiftE,
+            ..Default::default()
+        });
+        assert!(matches!(
+            s.handle(SessionEvent::ComboKey {
+                mods: Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    ..Default::default()
+                },
+                key: 'e',
+            }),
+            SessionAction::PassThrough
+        ));
+        assert!(matches!(
+            s.handle(SessionEvent::ComboKey {
+                mods: Modifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                key: 'e',
+            }),
+            SessionAction::OpenEmojiPicker
+        ));
     }
 }

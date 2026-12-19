@@ -280,3 +280,66 @@ fn adr_0001_context_table() {
         assert_eq!(type_keys(&mut eng, input), expected, "vni {input}");
     }
 }
+
+#[test]
+fn emoji_shortcode_basic_and_context_guards() {
+    let mut eng = Engine::new(EngineConfig::default());
+    assert_eq!(type_keys(&mut eng, ":tim "), "❤️ ");
+    assert_eq!(type_keys(&mut eng, "chào :lua."), "chào 🔥.");
+
+    eng.reset();
+    // Không đổi khi `:` không đứng đầu hoặc không sau khoảng trắng
+    assert_eq!(type_keys(&mut eng, "10:30 "), "10:30 ");
+    assert_eq!(type_keys(&mut eng, "http:// "), "http:// ");
+    assert_eq!(type_keys(&mut eng, "C:tim "), "C:tim ");
+    assert_eq!(type_keys(&mut eng, "ghi chus:tim "), "ghi chú:tim ");
+    assert_eq!(type_keys(&mut eng, ":) "), ":) ");
+    assert_eq!(type_keys(&mut eng, ":khongtontai "), ":khongtontai ");
+    assert_eq!(type_keys(&mut eng, "a,:tim "), "a,:tim ");
+}
+
+#[test]
+fn emoji_shortcode_matches_raw_keys_and_user_macro_wins() {
+    let mut vni = Engine::new(EngineConfig {
+        method: InputMethod::Vni,
+        ..Default::default()
+    });
+    // `:tho2` trong VNI tạo chữ `thò` trên màn hình, nhưng raw strokes là `tho2`
+    assert_eq!(type_keys(&mut vni, ":tho2 "), "🐰 ");
+
+    // Từ gõ tắt của người dùng ưu tiên hơn emoji shortcode
+    let mut with_macro = Engine::new(EngineConfig::default());
+    with_macro.macros_mut().insert("tim", "TÌM");
+    assert_eq!(type_keys(&mut with_macro, ":tim "), ":TÌM ");
+
+    // Tắt tuỳ chọn `:ten`
+    let mut disabled = Engine::new(EngineConfig {
+        enable_emoji_shortcodes: false,
+        ..Default::default()
+    });
+    assert_eq!(type_keys(&mut disabled, ":tim "), ":tim ");
+}
+
+#[test]
+fn backspace_and_esc_after_emoji_do_not_over_delete() {
+    for (code, expected_emoji) in [("tim", "❤️"), ("giadinh", "👨‍👩‍👧"), ("vn", "🇻🇳")]
+    {
+        let mut eng = Engine::new(EngineConfig::default());
+        let prefix = "truoc ";
+        let mut screen = type_keys(&mut eng, prefix);
+        screen.push_str(&type_keys(&mut eng, &format!(":{code} ")));
+        assert_eq!(screen, format!("{prefix}{expected_emoji} "));
+
+        // Esc sau khi đổi không sinh Edit xoá lẹm
+        let esc = eng.press(Key::Restore);
+        assert!(!esc.consume);
+        assert_eq!(esc.delete, 0);
+        assert_eq!(esc.insert, "");
+
+        // Backspace sau khi đổi trả PassThrough (delete == 0), để OS tự xoá từng ký tự/cụm
+        let bs = eng.press(Key::Backspace);
+        assert!(!bs.consume);
+        assert_eq!(bs.delete, 0);
+        assert_eq!(bs.insert, "");
+    }
+}
