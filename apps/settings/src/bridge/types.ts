@@ -36,6 +36,7 @@ export interface SettingsSnapshot {
   version: string;
   config: EngineConfigState;
   snippets: SnippetItem[];
+  agentWarning?: string | null;
 }
 
 export interface SettingsBridge {

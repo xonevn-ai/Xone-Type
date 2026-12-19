@@ -150,4 +150,13 @@ describe('General and Snippets pages', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText('Chọn quy tắc phím Telex hoặc VNI')).not.toBeInTheDocument();
   });
+
+  it('hides unfinished pages from sidebar in production mode (showAllPages=false)', async () => {
+    const bridge = new MemorySettingsBridge('macos');
+    render(<App bridge={bridge} showAllPages={false} />);
+    await screen.findByText('Bật gõ tiếng Việt');
+
+    const tabs = screen.getAllByRole('tab').map((el) => el.textContent?.trim());
+    expect(tabs).toEqual(['Chung', 'Gõ tắt']);
+  });
 });

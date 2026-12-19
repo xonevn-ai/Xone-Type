@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import {
   Activity,
   AppWindow,
@@ -8,7 +8,6 @@ import {
   SlidersHorizontal,
   Zap,
 } from 'lucide-react';
-import { MemorySettingsBridge } from './bridge/memoryBridge';
 import type {
   EngineConfigState,
   OsKind,
@@ -18,18 +17,15 @@ import type {
   SnippetItem,
   ThemeMode,
 } from './bridge/types';
-import { DevToolbar } from './dev/DevToolbar';
 import { GeneralPage } from './pages/GeneralPage';
-import { PlaceholderPage } from './pages/PlaceholderPage';
 import { SnippetsPage } from './pages/SnippetsPage';
 import { Banner } from './ui/Banner';
 import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
 import { EmptyState } from './ui/EmptyState';
 import { Sidebar, type SidebarItem } from './ui/Sidebar';
 import { Window } from './ui/Window';
 
-const NAV_ITEMS: SidebarItem[] = [
+const ALL_NAV_ITEMS: SidebarItem[] = [
   {
     id: 'general',
     label: 'Chung',
@@ -74,63 +70,56 @@ const NAV_ITEMS: SidebarItem[] = [
   },
 ];
 
-function getInitialDevParams(): {
-  os: OsKind;
-  theme: ThemeMode;
-  page: PageId;
-} {
-  const prefersDark =
+const READY_PAGE_IDS: ReadonlySet<PageId> = new Set<PageId>(['general', 'snippets']);
+
+function detectSystemTheme(): ThemeMode {
+  if (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
-
-  if (!import.meta.env.DEV || typeof window === 'undefined') {
-    return {
-      os: 'macos',
-      theme: prefersDark ? 'dark' : 'light',
-      page: 'general',
-    };
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  ) {
+    return 'dark';
   }
-
-  const params = new URLSearchParams(window.location.search);
-  const osParam = params.get('os');
-  const themeParam = params.get('theme');
-  const pageParam = params.get('page');
-
-  const os: OsKind =
-    osParam === 'windows' || osParam === 'ubuntu' || osParam === 'macos' ? osParam : 'macos';
-  const theme: ThemeMode =
-    themeParam === 'dark' || themeParam === 'light'
-      ? themeParam
-      : prefersDark
-        ? 'dark'
-        : 'light';
-  const validPage = NAV_ITEMS.some((i) => i.id === pageParam);
-  const page: PageId = validPage ? (pageParam as PageId) : 'general';
-
-  return { os, theme, page };
+  return 'light';
 }
 
 interface AppProps {
-  bridge?: SettingsBridge;
+  bridge: SettingsBridge;
+  initialOs?: OsKind;
+  initialTheme?: ThemeMode;
+  initialPage?: PageId;
+  showAllPages?: boolean;
+  devToolbar?: ReactNode;
+  renderPlaceholder?: (label: string) => ReactNode;
 }
 
-export function App({ bridge: providedBridge }: AppProps) {
-  const initial = useMemo(() => getInitialDevParams(), []);
-  const devMemoryBridge = useMemo(
-    () => (providedBridge ? null : new MemorySettingsBridge(initial.os)),
-    [providedBridge, initial.os],
-  );
-  const bridge = providedBridge ?? devMemoryBridge!;
+export function App({
+  bridge,
+  initialOs = 'macos',
+  initialTheme,
+  initialPage = 'general',
+  showAllPages = false,
+  devToolbar,
+  renderPlaceholder,
+}: AppProps) {
+  const navItems = showAllPages
+    ? ALL_NAV_ITEMS
+    : ALL_NAV_ITEMS.filter((item) => READY_PAGE_IDS.has(item.id));
 
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [activePage, setActivePage] = useState<PageId>(initial.page);
-  const [theme, setTheme] = useState<ThemeMode>(initial.theme);
-  const [tryPadOpen, setTryPadOpen] = useState(false);
-  const [writeErrorDev, setWriteErrorDev] = useState(false);
+  const [activePage, setActivePage] = useState<PageId>(() =>
+    navItems.some((i) => i.id === initialPage) ? initialPage : 'general',
+  );
+  const [theme, setTheme] = useState<ThemeMode>(() => initialTheme ?? detectSystemTheme());
+
+  useEffect(() => {
+    if (initialTheme) {
+      setTheme(initialTheme);
+    }
+  }, [initialTheme]);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -154,12 +143,13 @@ export function App({ bridge: providedBridge }: AppProps) {
   }, [bridge, loadSnapshot]);
 
   useLayoutEffect(() => {
-    const os = snapshot?.os ?? initial.os;
+    const os = snapshot?.os ?? initialOs;
     document.documentElement.dataset.os = os;
     document.documentElement.dataset.theme = theme;
-  }, [snapshot?.os, initial.os, theme]);
+  }, [snapshot?.os, initialOs, theme]);
 
   useEffect(() => {
+    if (initialTheme) return;
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (e: MediaQueryListEvent) => {
@@ -167,7 +157,7 @@ export function App({ bridge: providedBridge }: AppProps) {
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, []);
+  }, [initialTheme]);
 
   const handleUpdateConfig = async (patch: Partial<EngineConfigState>) => {
     if (!snapshot) return;
@@ -175,7 +165,8 @@ export function App({ bridge: providedBridge }: AppProps) {
     const prev = snapshot.config;
     setSnapshot((curr) => (curr ? { ...curr, config: { ...curr.config, ...patch } } : curr));
     try {
-      await bridge.updateConfig(patch);
+      const saved = await bridge.updateConfig(patch);
+      setSnapshot((curr) => (curr ? { ...curr, config: saved } : curr));
     } catch (err) {
       setSnapshot((curr) => {
         if (!curr) return curr;
@@ -193,18 +184,39 @@ export function App({ bridge: providedBridge }: AppProps) {
 
   const handleAddSnippet = async (trigger: string, expansion: string) => {
     setActionError(null);
-    await bridge.addSnippet(trigger, expansion);
+    const created = await bridge.addSnippet(trigger, expansion);
+    setSnapshot((curr) =>
+      curr && !curr.snippets.some((s) => s.id === created.id)
+        ? { ...curr, snippets: [created, ...curr.snippets] }
+        : curr,
+    );
   };
 
   const handleUpdateSnippet = async (id: string, trigger: string, expansion: string) => {
     setActionError(null);
-    await bridge.updateSnippet(id, trigger, expansion);
+    const updated = await bridge.updateSnippet(id, trigger, expansion);
+    setSnapshot((curr) =>
+      curr
+        ? {
+            ...curr,
+            snippets: curr.snippets.map((s) => (s.id === id ? updated : s)),
+          }
+        : curr,
+    );
   };
 
   const handleToggleSnippet = async (id: string, enabled: boolean) => {
     setActionError(null);
     try {
-      await bridge.toggleSnippet(id, enabled);
+      const updated = await bridge.toggleSnippet(id, enabled);
+      setSnapshot((curr) =>
+        curr
+          ? {
+              ...curr,
+              snippets: curr.snippets.map((s) => (s.id === id ? updated : s)),
+            }
+          : curr,
+      );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể cập nhật từ gõ tắt.');
     }
@@ -214,6 +226,11 @@ export function App({ bridge: providedBridge }: AppProps) {
     setActionError(null);
     try {
       await bridge.removeSnippet(item.id);
+      setSnapshot((curr) =>
+        curr
+          ? { ...curr, snippets: curr.snippets.filter((s) => s.id !== item.id) }
+          : curr,
+      );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể xoá từ gõ tắt.');
       throw err;
@@ -223,14 +240,21 @@ export function App({ bridge: providedBridge }: AppProps) {
   const handleUndoRemoveSnippet = async (item: SnippetItem, index: number) => {
     setActionError(null);
     try {
-      await bridge.restoreSnippet(item, index);
+      const restored = await bridge.restoreSnippet(item, index);
+      setSnapshot((curr) => {
+        if (!curr || curr.snippets.some((s) => s.id === restored.id)) return curr;
+        const next = [...curr.snippets];
+        const insertAt = Math.max(0, Math.min(index, next.length));
+        next.splice(insertAt, 0, restored);
+        return { ...curr, snippets: next };
+      });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Không thể hoàn tác.');
       throw err;
     }
   };
 
-  const activeNavItem = NAV_ITEMS.find((i) => i.id === activePage) ?? NAV_ITEMS[0];
+  const activeNavItem = navItems.find((i) => i.id === activePage) ?? navItems[0];
   const methodLabel = snapshot?.config.method === 'vni' ? 'VNI' : 'Telex';
   const statusLabel = snapshot
     ? snapshot.config.enabled
@@ -238,48 +262,24 @@ export function App({ bridge: providedBridge }: AppProps) {
       : 'Tiếng Anh (Tạm tắt)'
     : 'Đang tải...';
 
-  const isScreenshotMode =
-    import.meta.env.DEV &&
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).has('os');
-
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col">
-      {import.meta.env.DEV && devMemoryBridge && !isScreenshotMode && (
-        <DevToolbar
-          os={snapshot?.os ?? initial.os}
-          theme={theme}
-          onChangeOs={(nextOs) => devMemoryBridge.setDevOs(nextOs)}
-          onChangeTheme={setTheme}
-          onSimulateLoadError={() => {
-            devMemoryBridge.simulateLoadError = true;
-            void loadSnapshot().finally(() => {
-              devMemoryBridge.simulateLoadError = false;
-            });
-          }}
-          onToggleWriteError={() => {
-            const next = !writeErrorDev;
-            devMemoryBridge.simulateWriteError = next;
-            setWriteErrorDev(next);
-          }}
-          writeErrorEnabled={writeErrorDev}
-        />
-      )}
+      {devToolbar}
 
       <div className="flex-1 min-h-0 flex">
         <Window
           title={activeNavItem.label}
           activePageId={activeNavItem.id}
-          onOpenTryPad={() => setTryPadOpen(true)}
           sidebar={
             <Sidebar
-              items={NAV_ITEMS}
+              items={navItems}
               activeId={activePage}
               onSelect={setActivePage}
               statusLabel={statusLabel}
             />
           }
         >
+          {snapshot?.agentWarning && <Banner tone="error" message={snapshot.agentWarning} />}
           {actionError && <Banner tone="error" message={actionError} />}
 
           {loading ? (
@@ -314,23 +314,11 @@ export function App({ bridge: providedBridge }: AppProps) {
               onRemove={handleRemoveSnippet}
               onUndoRemove={handleUndoRemoveSnippet}
             />
-          ) : (
-            <PlaceholderPage title={activeNavItem.label} />
-          )}
+          ) : showAllPages && renderPlaceholder ? (
+            renderPlaceholder(activeNavItem.label)
+          ) : null}
         </Window>
       </div>
-
-      <Dialog
-        open={tryPadOpen}
-        title="Gõ thử"
-        onClose={() => setTryPadOpen(false)}
-        footer={<Button onClick={() => setTryPadOpen(false)}>Đóng</Button>}
-      >
-        <EmptyState
-          title="Khung gõ thử qua lõi Rust (WASM)"
-          description="Màn Gõ thử kết nối crate xone-ime-wasm sẽ được hoàn thiện ở cổng U2."
-        />
-      </Dialog>
     </div>
   );
 }
