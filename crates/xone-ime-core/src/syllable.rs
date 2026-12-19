@@ -114,10 +114,7 @@ fn is_valid_pair(onset: &str, rime: &str, qu_only: bool) -> bool {
         }
         _ => {}
     }
-    if rime.starts_with("yê") && !matches!(onset, "" | "qu") {
-        return false;
-    }
-    true
+    !rime.starts_with("yê") || matches!(onset, "" | "qu")
 }
 
 fn tables() -> &'static StaticTables {
