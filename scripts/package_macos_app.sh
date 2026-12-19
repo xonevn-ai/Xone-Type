@@ -39,7 +39,8 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$SETTINGS_MACOS_DIR" "$SETTINGS_RESOURCES_DIR"
 
 cp "$ROOT/apps/settings/src-tauri/target/release/xone-settings" "$SETTINGS_MACOS_DIR/xone-settings"
-cp "$ROOT/apps/settings/src-tauri/icons/icon.png" "$SETTINGS_RESOURCES_DIR/icon.png"
+cp "$ROOT/apps/settings/src-tauri/icons/icon.icns" "$SETTINGS_RESOURCES_DIR/icon.icns"
+cp "$ROOT/apps/settings/src-tauri/icons/icon.icns" "$RESOURCES_DIR/icon.icns"
 
 cat > "$SETTINGS_CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -58,6 +59,8 @@ cat > "$SETTINGS_CONTENTS_DIR/Info.plist" <<EOF
   <string>XONE Type Settings</string>
   <key>CFBundleDisplayName</key>
   <string>Cài đặt XONE Type</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -91,6 +94,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <string>XONE Type</string>
   <key>CFBundleDisplayName</key>
   <string>XONE Type</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
