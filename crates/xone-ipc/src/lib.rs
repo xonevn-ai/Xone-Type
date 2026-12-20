@@ -1,4 +1,4 @@
-//! Kênh điều khiển JSON từng dòng qua Unix domain socket (ADR-0003).
+//! Kênh điều khiển JSON từng dòng qua Unix domain socket hoặc named pipe trên Windows (ADR-0003).
 //!
 //! - Chỉ hỗ trợ các lệnh điều khiển: `hello`, `reload_config`, `get_status`, `set_enabled`, `set_raw_entry`, `status_changed`.
 //! - Kiểm tra `uid` của tiến trình kết nối (`getpeereid` / `SO_PEERCRED`), giới hạn độ dài dòng `MAX_LINE_BYTES`.
@@ -145,10 +145,34 @@ impl From<serde_json::Error> for IpcError {
     }
 }
 
+/// Điểm kết nối của người dùng hiện tại: Unix socket trong thư mục cấu hình, hoặc tên named pipe
+/// `\\.\pipe\xone-type-<SID>` trên Windows.
+#[cfg(windows)]
+pub fn default_socket_path() -> Result<PathBuf, IpcError> {
+    Ok(PathBuf::from(pipe::default_pipe_name()?))
+}
+
+#[cfg(not(windows))]
 pub fn default_socket_path() -> Result<PathBuf, IpcError> {
     let cfg_path = xone_config::default_config_path().map_err(|_| IpcError::InvalidPath)?;
     let parent = cfg_path.parent().ok_or(IpcError::InvalidPath)?;
     Ok(parent.join("control.sock"))
+}
+
+/// Giải một dòng lệnh từ khách. Lỗi JSON hoặc sai phiên bản trả về `IpcMessage::Error` sẵn để
+/// gửi lại; agent dùng hàm này cho mọi nền tảng.
+pub fn decode_request(line: &str) -> Result<IpcRequest, IpcMessage> {
+    let req: IpcRequest = serde_json::from_str(line).map_err(|e| IpcMessage::Error {
+        v: IPC_VERSION,
+        message: format!("Lệnh IPC không hợp lệ: {e}"),
+    })?;
+    if req.version() != IPC_VERSION {
+        return Err(IpcMessage::Error {
+            v: IPC_VERSION,
+            message: format!("Phiên bản IPC không hỗ trợ: {}", req.version()),
+        });
+    }
+    Ok(req)
 }
 
 pub fn read_bounded_line<R: Read>(reader: &mut BufReader<R>) -> Result<String, IpcError> {
@@ -179,6 +203,163 @@ pub fn write_json_line<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> Resul
     Ok(())
 }
 
+/// Các hàm phía khách viết MỘT lần cho mọi nền tảng: mỗi module truyền (`unix`, `pipe`) chỉ cần
+/// có `send_request(path, req)` trong phạm vi.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! client_helpers {
+    () => {
+        pub fn send_hello(path: &Path) -> Result<u32, IpcError> {
+            match send_request(path, &IpcRequest::Hello { v: IPC_VERSION })? {
+                IpcMessage::HelloAck { v, protocol } => {
+                    if v != IPC_VERSION {
+                        Err(IpcError::UnsupportedVersion(v))
+                    } else {
+                        Ok(protocol)
+                    }
+                }
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn get_status(path: &Path) -> Result<AgentStatus, IpcError> {
+            match send_request(path, &IpcRequest::GetStatus { v: IPC_VERSION })? {
+                IpcMessage::Status { status, .. } => Ok(status),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn reload_config(path: &Path) -> Result<AgentStatus, IpcError> {
+            match send_request(path, &IpcRequest::ReloadConfig { v: IPC_VERSION })? {
+                IpcMessage::Status { status, .. } => Ok(status),
+                IpcMessage::Ok { .. } => get_status(path),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn set_enabled(path: &Path, enabled: bool) -> Result<AgentStatus, IpcError> {
+            match send_request(
+                path,
+                &IpcRequest::SetEnabled {
+                    v: IPC_VERSION,
+                    enabled,
+                },
+            )? {
+                IpcMessage::Status { status, .. } => Ok(status),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn set_raw_entry(path: &Path, active: bool) -> Result<(), IpcError> {
+            match send_request(
+                path,
+                &IpcRequest::SetRawEntry {
+                    v: IPC_VERSION,
+                    active,
+                },
+            )? {
+                IpcMessage::Ok { .. } => Ok(()),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn set_trypad_active(path: &Path, active: bool) -> Result<(), IpcError> {
+            match send_request(
+                path,
+                &IpcRequest::SetTrypadActive {
+                    v: IPC_VERSION,
+                    active,
+                },
+            )? {
+                IpcMessage::Ok { .. } => Ok(()),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn open_picker(path: &Path, from_trypad: bool) -> Result<(), IpcError> {
+            match send_request(
+                path,
+                &IpcRequest::OpenPicker {
+                    v: IPC_VERSION,
+                    from_trypad,
+                },
+            )? {
+                IpcMessage::Ok { .. } => Ok(()),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn insert_symbol(path: &Path, symbol_id: &str, skin_tone: u8) -> Result<(), IpcError> {
+            match send_request(
+                path,
+                &IpcRequest::InsertSymbol {
+                    v: IPC_VERSION,
+                    symbol_id: symbol_id.to_string(),
+                    skin_tone,
+                },
+            )? {
+                IpcMessage::Ok { .. } => Ok(()),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn insert_sticker(
+            path: &Path,
+            sticker_id: &str,
+            animated: bool,
+        ) -> Result<(), IpcError> {
+            match send_request(
+                path,
+                &IpcRequest::InsertSticker {
+                    v: IPC_VERSION,
+                    sticker_id: sticker_id.to_string(),
+                    animated,
+                },
+            )? {
+                IpcMessage::Ok { .. } => Ok(()),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+
+        pub fn dismiss_picker(path: &Path) -> Result<(), IpcError> {
+            match send_request(path, &IpcRequest::DismissPicker { v: IPC_VERSION })? {
+                IpcMessage::Ok { .. } => Ok(()),
+                IpcMessage::Error { message, .. } => {
+                    Err(IpcError::Io(std::io::Error::other(message)))
+                }
+                _ => Err(IpcError::UnsupportedVersion(0)),
+            }
+        }
+    };
+}
+
 #[cfg(unix)]
 pub mod unix {
     use std::fs;
@@ -193,6 +374,9 @@ pub mod unix {
         read_bounded_line, write_json_line, AgentStatus, IpcError, IpcMessage, IpcRequest,
         IPC_VERSION,
     };
+
+    /// Luồng kết nối: Unix là `UnixStream`, Windows là `PipeStream`.
+    pub type Stream = UnixStream;
 
     pub fn verify_same_uid(stream: &UnixStream) -> Result<(), IpcError> {
         let fd = stream.as_raw_fd();
@@ -287,131 +471,17 @@ pub mod unix {
         Ok(msg)
     }
 
-    pub fn send_hello(path: &Path) -> Result<u32, IpcError> {
-        match send_request(path, &IpcRequest::Hello { v: IPC_VERSION })? {
-            IpcMessage::HelloAck { v, protocol } => {
-                if v != IPC_VERSION {
-                    Err(IpcError::UnsupportedVersion(v))
-                } else {
-                    Ok(protocol)
-                }
-            }
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn get_status(path: &Path) -> Result<AgentStatus, IpcError> {
-        match send_request(path, &IpcRequest::GetStatus { v: IPC_VERSION })? {
-            IpcMessage::Status { status, .. } => Ok(status),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn reload_config(path: &Path) -> Result<AgentStatus, IpcError> {
-        match send_request(path, &IpcRequest::ReloadConfig { v: IPC_VERSION })? {
-            IpcMessage::Status { status, .. } => Ok(status),
-            IpcMessage::Ok { .. } => get_status(path),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn set_enabled(path: &Path, enabled: bool) -> Result<AgentStatus, IpcError> {
-        match send_request(
-            path,
-            &IpcRequest::SetEnabled {
-                v: IPC_VERSION,
-                enabled,
-            },
-        )? {
-            IpcMessage::Status { status, .. } => Ok(status),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn set_raw_entry(path: &Path, active: bool) -> Result<(), IpcError> {
-        match send_request(
-            path,
-            &IpcRequest::SetRawEntry {
-                v: IPC_VERSION,
-                active,
-            },
-        )? {
-            IpcMessage::Ok { .. } => Ok(()),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn set_trypad_active(path: &Path, active: bool) -> Result<(), IpcError> {
-        match send_request(
-            path,
-            &IpcRequest::SetTrypadActive {
-                v: IPC_VERSION,
-                active,
-            },
-        )? {
-            IpcMessage::Ok { .. } => Ok(()),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn open_picker(path: &Path, from_trypad: bool) -> Result<(), IpcError> {
-        match send_request(
-            path,
-            &IpcRequest::OpenPicker {
-                v: IPC_VERSION,
-                from_trypad,
-            },
-        )? {
-            IpcMessage::Ok { .. } => Ok(()),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn insert_symbol(path: &Path, symbol_id: &str, skin_tone: u8) -> Result<(), IpcError> {
-        match send_request(
-            path,
-            &IpcRequest::InsertSymbol {
-                v: IPC_VERSION,
-                symbol_id: symbol_id.to_string(),
-                skin_tone,
-            },
-        )? {
-            IpcMessage::Ok { .. } => Ok(()),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn insert_sticker(path: &Path, sticker_id: &str, animated: bool) -> Result<(), IpcError> {
-        match send_request(
-            path,
-            &IpcRequest::InsertSticker {
-                v: IPC_VERSION,
-                sticker_id: sticker_id.to_string(),
-                animated,
-            },
-        )? {
-            IpcMessage::Ok { .. } => Ok(()),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
-
-    pub fn dismiss_picker(path: &Path) -> Result<(), IpcError> {
-        match send_request(path, &IpcRequest::DismissPicker { v: IPC_VERSION })? {
-            IpcMessage::Ok { .. } => Ok(()),
-            IpcMessage::Error { message, .. } => Err(IpcError::Io(std::io::Error::other(message))),
-            _ => Err(IpcError::UnsupportedVersion(0)),
-        }
-    }
+    crate::client_helpers!();
 }
+
+#[cfg(windows)]
+pub mod pipe;
+
+#[cfg(windows)]
+pub use pipe as local;
+/// Module truyền của nền tảng đang chạy, cùng một bộ hàm.
+#[cfg(unix)]
+pub use unix as local;
 
 #[cfg(test)]
 mod tests {
@@ -548,6 +618,167 @@ mod tests {
                 "error"
             ]
         );
+    }
+
+    #[test]
+    fn decode_request_rejects_bad_json_and_wrong_version() {
+        assert!(matches!(
+            decode_request(r#"{"cmd":"get_status","v":1}"#),
+            Ok(IpcRequest::GetStatus { .. })
+        ));
+        assert!(matches!(
+            decode_request(r#"{"cmd":"get_status","v":99}"#),
+            Err(IpcMessage::Error { .. })
+        ));
+        assert!(matches!(
+            decode_request("không phải json"),
+            Err(IpcMessage::Error { .. })
+        ));
+    }
+
+    /// Server thử cho các test pipe: trả lời như agent (đọc dòng, `decode_request`).
+    #[cfg(windows)]
+    fn serve_one(stream: local::Stream) {
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        loop {
+            let line = match read_bounded_line(&mut reader) {
+                Ok(l) => l,
+                Err(IpcError::LineTooLong) => {
+                    let _ = write_json_line(
+                        &mut writer,
+                        &IpcMessage::Error {
+                            v: IPC_VERSION,
+                            message: "dòng quá dài".into(),
+                        },
+                    );
+                    return;
+                }
+                Err(_) => return,
+            };
+            let resp = match decode_request(&line) {
+                Err(e) => e,
+                Ok(IpcRequest::Hello { .. }) => IpcMessage::HelloAck {
+                    v: IPC_VERSION,
+                    protocol: IPC_VERSION,
+                },
+                Ok(IpcRequest::SetEnabled { enabled, .. }) => IpcMessage::Status {
+                    v: IPC_VERSION,
+                    status: AgentStatus {
+                        enabled,
+                        ..AgentStatus::default()
+                    },
+                },
+                Ok(_) => IpcMessage::Status {
+                    v: IPC_VERSION,
+                    status: AgentStatus {
+                        enabled: true,
+                        ..AgentStatus::default()
+                    },
+                },
+            };
+            if write_json_line(&mut writer, &resp).is_err() {
+                return;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn test_pipe_path(tag: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!(
+            r"\\.\pipe\xone-type-test-{}-{tag}",
+            std::process::id()
+        ))
+    }
+
+    #[cfg(windows)]
+    fn spawn_server(path: &std::path::Path) -> local::PipeListener {
+        local::bind_socket(path).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pipe_roundtrip_version_and_too_long() {
+        use std::io::Write;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let path = test_pipe_path("roundtrip");
+        let listener = Arc::new(spawn_server(&path));
+        let l = Arc::clone(&listener);
+        thread::spawn(move || {
+            for s in l.incoming() {
+                let s = s.unwrap();
+                local::verify_same_uid(&s).unwrap();
+                thread::spawn(move || serve_one(s));
+            }
+        });
+
+        assert_eq!(local::send_hello(&path).unwrap(), IPC_VERSION);
+        assert!(local::get_status(&path).unwrap().enabled);
+        assert!(!local::set_enabled(&path, false).unwrap().enabled);
+
+        // Sai phiên bản: server trả Error, không làm gì.
+        let mut s = local::connect_verified(&path, Duration::from_secs(2)).unwrap();
+        s.write_all(b"{\"cmd\":\"get_status\",\"v\":7}\n").unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let msg: IpcMessage = serde_json::from_str(&read_bounded_line(&mut r).unwrap()).unwrap();
+        assert!(matches!(msg, IpcMessage::Error { .. }));
+
+        // Dòng quá dài: phía gửi tự chặn, và server cũng từ chối nếu nhận phải.
+        let huge = IpcRequest::InsertSticker {
+            v: IPC_VERSION,
+            sticker_id: "x".repeat(MAX_LINE_BYTES),
+            animated: false,
+        };
+        assert!(matches!(
+            write_json_line(&mut s, &huge),
+            Err(IpcError::LineTooLong)
+        ));
+        let mut raw = vec![b'a'; MAX_LINE_BYTES + 100];
+        raw.push(b'\n');
+        s.write_all(&raw).unwrap();
+        let msg: IpcMessage = serde_json::from_str(&read_bounded_line(&mut r).unwrap()).unwrap();
+        assert!(matches!(msg, IpcMessage::Error { .. }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pipe_two_clients_at_once() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let path = test_pipe_path("two");
+        let listener = Arc::new(spawn_server(&path));
+        let l = Arc::clone(&listener);
+        thread::spawn(move || {
+            for s in l.incoming() {
+                let s = s.unwrap();
+                thread::spawn(move || serve_one(s));
+            }
+        });
+        let clients: Vec<_> = (0..2)
+            .map(|_| {
+                let p = path.clone();
+                thread::spawn(move || {
+                    for _ in 0..25 {
+                        assert!(local::get_status(&p).unwrap().enabled);
+                    }
+                })
+            })
+            .collect();
+        for c in clients {
+            c.join().unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn second_server_cannot_take_the_pipe_name() {
+        let path = test_pipe_path("first");
+        let _first = spawn_server(&path);
+        assert!(local::bind_socket(&path).is_err());
     }
 
     #[test]

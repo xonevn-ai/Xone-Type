@@ -1,0 +1,32 @@
+[package]
+name = "xone-os-windows"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Tầng nhận và chèn phím Windows bằng WH_KEYBOARD_LL + SendInput cho XONE Type"
+
+[dependencies]
+xone-ime-core = { path = "../xone-ime-core" }
+xone-session = { path = "../xone-session" }
+zeroize = "1.8"
+
+[target.'cfg(windows)'.dependencies]
+# Chỉ để gọi UI Automation (COM) nhận biết ô mật khẩu; phần còn lại dùng windows-sys.
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Accessibility"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

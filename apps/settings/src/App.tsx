@@ -490,6 +490,7 @@ export function App({
           ) : activePage === 'shortcuts' ? (
             <ShortcutsPage
               config={snapshot.config}
+              os={snapshot.os}
               onUpdate={(patch) => void handleUpdateConfig(patch)}
             />
           ) : activePage === 'snippets' ? (
@@ -533,6 +534,7 @@ export function App({
           ) : activePage === 'status' ? (
             <StatusPage
               config={snapshot.config}
+              os={snapshot.os}
               status={snapshot.status}
               onRefresh={handleRefreshStatus}
               onReenableAgent={handleReenableAgent}
