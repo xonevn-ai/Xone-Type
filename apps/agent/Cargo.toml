@@ -14,6 +14,10 @@ xone-ipc = { path = "../../crates/xone-ipc" }
 xone-session = { path = "../../crates/xone-session" }
 xone-symbols = { path = "../../crates/xone-symbols" }
 
+[build-dependencies]
+# Chỉ dùng khi build cho Windows (icon + thông tin phiên bản của .exe).
+winresource = "0.1"
+
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = "0.19"
 winit = "0.30"
