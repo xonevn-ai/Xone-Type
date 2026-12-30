@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <title>XONE Type · B · 16 px · Á</title>
+  <path fill="#00302F" d="M4 1 H12 A3 3 0 0 1 15 4 V12 A3 3 0 0 1 12 15 H4 A3 3 0 0 1 1 12 V4 A3 3 0 0 1 4 1 Z"/>
+  <path fill="#2FBF71" d="M2 2 H6 L7 3 Q4 3 4 5 H3 Z M14 14 H10 L9 13 Q12 13 12 11 H13 Z"/>
+  <path fill="#FF5A5F" d="M8 2 H14 L13 7 Q13 3 10 3 H9 Z M8 14 H2 L3 9 Q3 13 6 13 H7 Z"/>
+  <path fill="#FFF9ED" fill-rule="evenodd" d="M6 4 H10 Q12 4 12 6 V10 Q12 12 10 12 H6 Q4 12 4 10 V6 Q4 4 6 4 Z
+    M5 11 L7 7 H9 L11 11 H9 V10 H7 V11 Z M7 9 H9 L8 8 Z M7 6 L9 5 H10 L9 6 Z"/>
+</svg>
